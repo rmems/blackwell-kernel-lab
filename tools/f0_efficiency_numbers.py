@@ -23,6 +23,7 @@ ENERGY_NOTE = (
     "wall-power. Do not treat as datacenter energy efficiency."
 )
 ENERGY_WINDOW_MISMATCH = "energy_window_mismatch"
+STEP_BOUNDARY_EVENTS = frozenset({"train_start", "step_end"})
 
 
 class SummaryError(Exception):
@@ -203,8 +204,17 @@ def distribution(values: list[float], unit: str) -> dict[str, Any]:
     }
 
 
-def marker_step_intervals(markers: list[dict[str, Any]]) -> list[tuple[int, float]]:
+def step_boundary_markers(markers: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Agoge emits step_begin(N+1) right after step_end(N), so raw neighbours
+    measure the gap between steps. Streams without step_end keep every marker."""
     ordered = sorted_markers(markers)
+    if not any(marker.get("event") == "step_end" for marker in ordered):
+        return ordered
+    return [marker for marker in ordered if marker.get("event") in STEP_BOUNDARY_EVENTS]
+
+
+def marker_step_intervals(markers: list[dict[str, Any]]) -> list[tuple[int, float]]:
+    ordered = step_boundary_markers(markers)
     intervals: list[tuple[int, float]] = []
     for prev, cur in zip(ordered, ordered[1:], strict=False):
         if cur["global_step"] <= prev["global_step"]:
@@ -224,12 +234,28 @@ def step_durations_s(markers: list[dict[str, Any]]) -> list[float]:
     return [seconds / step_delta for step_delta, seconds in marker_step_intervals(markers)]
 
 
-def counter_delta(first: dict[str, Any], last: dict[str, Any], key: str) -> int | None:
-    start = counter_or_none(first, key)
-    end = counter_or_none(last, key)
+def counter_span(ordered: list[dict[str, Any]], key: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
+    """First and last marker carrying the counter. Lifecycle markers may hold null."""
+    carrying = [marker for marker in ordered if counter_or_none(marker, key) is not None]
+    if len(carrying) < 2:
+        return None
+    return carrying[0], carrying[-1]
+
+
+def counter_delta(span: tuple[dict[str, Any], dict[str, Any]] | None, key: str) -> int | None:
+    if span is None:
+        return None
+    start = counter_or_none(span[0], key)
+    end = counter_or_none(span[1], key)
     if start is None or end is None or end < start:
         return None
     return end - start
+
+
+def counter_rate(span: tuple[dict[str, Any], dict[str, Any]] | None, key: str) -> float | None:
+    if span is None:
+        return None
+    return rate(counter_delta(span, key), elapsed_s(span[0], span[1]))
 
 
 def agoge_reported_throughput(markers: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -262,12 +288,13 @@ def throughput_from_markers(markers: list[dict[str, Any]]) -> dict[str, Any]:
     }
     if len(ordered) < 2:
         return payload
-    first, last = ordered[0], ordered[-1]
-    payload["elapsed_s"] = r6(elapsed_s(first, last))
-    payload["tokens_accepted_delta"] = counter_delta(first, last, "tokens_accepted")
-    payload["examples_accepted_delta"] = counter_delta(first, last, "examples_accepted")
-    payload["tokens_per_s"] = r6(rate(payload["tokens_accepted_delta"], payload["elapsed_s"]))
-    payload["examples_per_s"] = r6(rate(payload["examples_accepted_delta"], payload["elapsed_s"]))
+    payload["elapsed_s"] = r6(elapsed_s(ordered[0], ordered[-1]))
+    tokens = counter_span(ordered, "tokens_accepted")
+    examples = counter_span(ordered, "examples_accepted")
+    payload["tokens_accepted_delta"] = counter_delta(tokens, "tokens_accepted")
+    payload["examples_accepted_delta"] = counter_delta(examples, "examples_accepted")
+    payload["tokens_per_s"] = r6(counter_rate(tokens, "tokens_accepted"))
+    payload["examples_per_s"] = r6(counter_rate(examples, "examples_accepted"))
     return payload
 
 
@@ -483,10 +510,9 @@ def integrate_board_power(samples: list[dict[str, Any]], max_gap_factor: float) 
 
 
 def marker_window_ns(markers: list[dict[str, Any]]) -> tuple[int, int] | None:
-    ordered = sorted_markers(markers)
-    if len(ordered) < 2:
+    if len(markers) < 2:
         return None
-    return ordered[0]["monotonic_ns"], ordered[-1]["monotonic_ns"]
+    return markers[0]["monotonic_ns"], markers[-1]["monotonic_ns"]
 
 
 def energy_has_complete_integral(energy: dict[str, Any]) -> bool:
@@ -495,39 +521,48 @@ def energy_has_complete_integral(energy: dict[str, Any]) -> bool:
     return not (energy.get("pairs_skipped_long_gap") or energy.get("pairs_skipped_missing_power"))
 
 
-def samples_inside_marker_window(samples: list[dict[str, Any]], window: tuple[int, int]) -> bool:
+def samples_in_window(samples: list[dict[str, Any]], window: tuple[int, int]) -> list[dict[str, Any]]:
     start_ns, end_ns = window
-    return all(start_ns <= sample["monotonic_ns"] <= end_ns for sample in samples)
+    return sorted_samples([sample for sample in samples if start_ns <= sample["monotonic_ns"] <= end_ns])
 
 
-def spans_match(elapsed: Any, span: Any) -> bool:
-    if not isinstance(elapsed, (int, float)) or not isinstance(span, (int, float)):
+def edges_within_one_cadence(clipped: list[dict[str, Any]], window: tuple[int, int]) -> bool:
+    """A sample grid never lands on a marker, so each edge may miss up to one planned interval."""
+    start_ns, end_ns = window
+    first, last = clipped[0], clipped[-1]
+    first_cadence, last_cadence = cadence_ns(first), cadence_ns(last)
+    if first_cadence is None or last_cadence is None:
         return False
-    if isinstance(elapsed, bool) or isinstance(span, bool):
-        return False
-    return math.isclose(float(elapsed), float(span), rel_tol=0.0, abs_tol=1e-6)
+    return first["monotonic_ns"] - start_ns <= first_cadence and end_ns - last["monotonic_ns"] <= last_cadence
 
 
-def energy_window_matches_counters(
-    energy: dict[str, Any],
-    throughput: dict[str, Any],
-    markers: list[dict[str, Any]] | None,
-    samples: list[dict[str, Any]] | None,
-) -> bool:
-    window = marker_window_ns(markers or [])
-    if not energy_has_complete_integral(energy) or window is None:
-        return False
-    if not samples_inside_marker_window(samples or [], window):
-        return False
-    return spans_match(throughput.get("elapsed_s"), energy.get("integrated_span_s"))
+def window_energy(
+    samples: list[dict[str, Any]], window: tuple[int, int] | None, max_gap_factor: float
+) -> dict[str, Any] | None:
+    """Energy inside one Agoge counter window. Samples outside it are not charged to it."""
+    if window is None:
+        return None
+    clipped = samples_in_window(samples, window)
+    if len(clipped) < 2:
+        energy = integrate_board_power([], max_gap_factor)
+        aligned = False
+    else:
+        energy = integrate_board_power(clipped, max_gap_factor)
+        aligned = energy_has_complete_integral(energy) and edges_within_one_cadence(clipped, window)
+    return {
+        "window_s": r6((window[1] - window[0]) / NS_PER_S),
+        "integrated_span_s": energy["integrated_span_s"],
+        "approximate_joules": energy["approximate_joules"],
+        "aligned": aligned,
+    }
 
 
-def aligned_quotient(joules: Any, aligned: bool, denominator: Any) -> float | None:
-    if not aligned or not isinstance(joules, (int, float)) or isinstance(joules, bool):
+def aligned_quotient(window: dict[str, Any] | None, denominator: Any) -> float | None:
+    if window is None or not window["aligned"]:
         return None
     if not isinstance(denominator, (int, float)) or isinstance(denominator, bool) or denominator <= 0:
         return None
-    return float(joules) / float(denominator)
+    return float(window["approximate_joules"]) / float(denominator)
 
 
 def energy_rates(
@@ -538,14 +573,18 @@ def energy_rates(
     markers: list[dict[str, Any]] | None = None,
     samples: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    joules = energy.get("approximate_joules")
-    aligned = energy_window_matches_counters(energy, throughput, markers, samples)
-    energy["approximate_joules_per_step"] = r6(aligned_quotient(joules, aligned, step_count))
-    energy["approximate_joules_per_token"] = r6(
-        aligned_quotient(joules, aligned, throughput.get("tokens_accepted_delta"))
-    )
+    ordered = sorted_markers(markers or [])
+    factor = energy["max_gap_factor"]
+    step_window = window_energy(samples or [], marker_window_ns(step_boundary_markers(ordered)), factor)
+    tokens = counter_span(ordered, "tokens_accepted")
+    token_window = window_energy(samples or [], marker_window_ns(list(tokens)) if tokens else None, factor)
+    aligned = step_window is not None and step_window["aligned"] and (token_window is None or token_window["aligned"])
+    energy["approximate_joules_per_step"] = r6(aligned_quotient(step_window, step_count))
+    energy["approximate_joules_per_token"] = r6(aligned_quotient(token_window, throughput.get("tokens_accepted_delta")))
     energy["step_count_for_energy"] = step_count
     energy["token_count_for_energy"] = throughput.get("tokens_accepted_delta")
+    energy["step_energy_window"] = step_window
+    energy["token_energy_window"] = token_window
     energy["rates_omitted_reason"] = None if aligned else ENERGY_WINDOW_MISMATCH
     return energy
 

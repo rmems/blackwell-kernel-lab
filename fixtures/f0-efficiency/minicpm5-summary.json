@@ -98,7 +98,19 @@
     "pairs_skipped_non_increasing": 0,
     "rates_omitted_reason": "energy_window_mismatch",
     "step_count_for_energy": 1,
-    "token_count_for_energy": 128
+    "step_energy_window": {
+      "aligned": false,
+      "approximate_joules": null,
+      "integrated_span_s": null,
+      "window_s": 2.0
+    },
+    "token_count_for_energy": 128,
+    "token_energy_window": {
+      "aligned": false,
+      "approximate_joules": null,
+      "integrated_span_s": null,
+      "window_s": 2.0
+    }
   },
   "energy_is_approximate": true,
   "excluded_foreign_sample_count": 0,

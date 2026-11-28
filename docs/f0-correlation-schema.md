@@ -151,7 +151,9 @@ Deterministic join used by `tools/check_f0_correlation.py`:
    `marker.monotonic_ns <= sample.monotonic_ns` on the **same** `host.hostname`
    **and** the same GPU identity (`uuid` if both sides have a non-empty uuid;
    otherwise `pci_bus_id` if both sides have a non-empty bus id). Mismatched
-   or missing identities stay unjoined.
+   or missing identities stay unjoined. UUIDs compare case-insensitively
+   without the `GPU-` prefix: NVML samples write `GPU-<uuid>`, torch-derived
+   Agoge markers write `<uuid>`, and both name one card.
 4. If no such marker exists, the sample is **unjoined** (allowed in production
    streams; the CPU fixture in this repo requires ≥1 joined pair).
 5. Wall clock is for humans and for the skew report below. Ordering is
