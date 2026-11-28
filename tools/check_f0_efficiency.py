@@ -354,6 +354,35 @@ def check_global_step_jump_denominator() -> None:
     require(f0eff.global_step_delta_sum(bundle) == 10, "energy denominator sums step deltas")
 
 
+def check_training_event_boundaries() -> None:
+    base = load_minicpm5()[0][0]
+    rows = [
+        clone(base, event=event, global_step=step, tokens_accepted=tokens, monotonic_ns=ms * 1_000_000)
+        for event, step, tokens, ms in (
+            ("train_start", 0, None, 0),
+            ("step_begin", 1, None, 1),
+            ("step_end", 1, 40, 1000),
+            ("step_begin", 2, None, 1001),
+            ("step_end", 2, 80, 2000),
+            ("train_end", 2, None, 2300),
+        )
+    ]
+    require(f0eff.step_durations_s(rows) == [1.0, 1.0], "use completed optimizer steps")
+    close(f0eff.throughput_from_markers(rows)["tokens_per_s"], 40.0, "counter-bearing window")
+    close(f0eff.throughput_from_markers(rows)["token_elapsed_s"], 1.0, "token measurement span")
+    close(f0eff.step_durations_s(rows[1:])[0], 0.999, "mid-capture first completed step")
+    sample = load_minicpm5()[1][0]
+    grid = [clone(sample, monotonic_ns=ms * 1_000_000, cadence_ms=500)
+            for ms in (0, 500, 1000, 1500, 2000, 2500)]
+    for reading in grid:
+        set_measurement(reading, "power", 100.0, "W", "ok")
+    for markers in (rows, [dict(row, event=None) for row in (rows[0], rows[2], rows[4], rows[5])]):
+        rated = f0eff.energy_rates(f0eff.integrate_board_power(grid, 3.0),
+                                   f0eff.throughput_from_markers(markers), 2, markers=markers, samples=grid)
+        close(rated["approximate_joules_per_step"], 100.0, "exclude teardown energy")
+        close(rated["approximate_joules_per_token"], 2.5, "use token counter interval")
+
+
 def check_train_fit_rejects_nan() -> None:
     bad = TRAIN_FIT.read_text().replace("2549", "NaN", 1)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
@@ -435,6 +464,7 @@ CASES = (
     ("fractional_cadence_median", check_fractional_cadence_median),
     ("max_gap_factor_rejects_inf", check_max_gap_factor_rejects_inf),
     ("global_step_jump_denominator", check_global_step_jump_denominator),
+    ("training_event_boundaries", check_training_event_boundaries),
     ("train_fit_rejects_nan", check_train_fit_rejects_nan),
     ("compare_extrema_rejects_invalid", check_compare_extrema_rejects_invalid),
     ("phase_and_profile", check_phase_and_profile),

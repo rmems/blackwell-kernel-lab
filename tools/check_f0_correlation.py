@@ -187,7 +187,7 @@ def nonempty_id(value: Any) -> str | None:
 
 def gpu_join_token(gpu: Any) -> tuple[str, str] | None:
     require(isinstance(gpu, dict), "gpu identity object required")
-    uuid = nonempty_id(gpu.get("uuid"))
+    uuid = canonical_gpu_uuid(gpu.get("uuid"))
     if uuid is not None:
         return ("uuid", uuid)
     pci = nonempty_id(gpu.get("pci_bus_id"))
@@ -196,11 +196,19 @@ def gpu_join_token(gpu: Any) -> tuple[str, str] | None:
     return None
 
 
+def canonical_gpu_uuid(value: Any) -> str | None:
+    """NVML samples say ``GPU-<uuid>``; torch-derived Agoge markers say ``<uuid>``."""
+    uuid = nonempty_id(value)
+    if uuid is None:
+        return None
+    return uuid.strip().lower().removeprefix("gpu-") or None
+
+
 def gpu_identities_match(marker_gpu: Any, sample_gpu: Any) -> bool:
     if not isinstance(marker_gpu, dict) or not isinstance(sample_gpu, dict):
         return False
-    marker_uuid = nonempty_id(marker_gpu.get("uuid"))
-    sample_uuid = nonempty_id(sample_gpu.get("uuid"))
+    marker_uuid = canonical_gpu_uuid(marker_gpu.get("uuid"))
+    sample_uuid = canonical_gpu_uuid(sample_gpu.get("uuid"))
     if marker_uuid is not None and sample_uuid is not None:
         return marker_uuid == sample_uuid
     marker_pci = nonempty_id(marker_gpu.get("pci_bus_id"))
@@ -292,6 +300,13 @@ def check_gpu_join_guards() -> None:
         "r", "h", {"uuid": "GPU-B", "pci_bus_id": "0000:01:00.0"}, 2, "2026-01-01T00:00:00Z"
     )
     require(join_samples([pci_marker], [pci_sample]), "pci fallback must join when uuids are not both set")
+    torch_marker = slim_record("r", "h", {"uuid": "ce87fa7e-0dd6", "pci_bus_id": "1"}, 1, "2026-01-01T00:00:00Z")
+    nvml_sample = slim_record(
+        "r", "h", {"uuid": "GPU-ce87fa7e-0dd6", "pci_bus_id": "00000000:01:00.0"}, 2, "2026-01-01T00:00:00Z"
+    )
+    require(join_samples([torch_marker], [nvml_sample]), "torch and NVML spellings of one uuid must join")
+    other_sample = slim_record("r", "h", {"uuid": "GPU-aaaaaaaa-0000"}, 2, "2026-01-01T00:00:00Z")
+    require(not join_samples([torch_marker], [other_sample]), "a different uuid must not join")
 
 
 def check_clock_jump_refused() -> None:
