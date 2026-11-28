@@ -231,6 +231,53 @@ on a coarse timer). Required envelope + Agoge payload. Do not wait for BKL
 to be running. Include `agoge_run_id` in the train CLI so #53 can stamp the
 same id on GPU samples even if marker emission lands later.
 
+## Correlated bundle (`bkl.f0_bundle.v1`)
+
+One run's evidence is its sampler directory plus a copy of the Agoge markers,
+`profile-window.json`, and `manifest.json`. Agoge resets its marker file when a
+run name repeats, so `tools/f0_bundle.py` copies them and refuses to overwrite
+different bytes. `bundle.json` indexes those files. It is not a second telemetry
+format: samples and markers stay `bkl.f0_correlation.v1`.
+
+```bash
+python3 tools/f0_bundle.py assemble \
+  --sampler-dir results/f0-sampler/<id> --agoge-run-dir <agoge>/runs/<run_name>
+python3 tools/f0_bundle.py verify --bundle-dir results/f0-sampler/<id>
+```
+
+`assemble` writes `efficiency.json`, `efficiency.md`, and `bundle.json`, which
+records input digests, the summary digest, workload identity, both commits,
+cadence, and overhead. `verify` recomputes all of it from the recorded inputs.
+Both exit non-zero unless every gate passes. Gates have no per-model branch, so
+MiniCPM5 and Granite meet the same contract:
+
+| Gate | Passes when |
+|---|---|
+| `run_identity` | Capability, skew, overhead, and any window and manifest name this `agoge_run_id` |
+| `run_completed` | `train_end` is present and `run_failed` is not |
+| `model_revision` | One model id at a 40-hex revision; `unpinned` or a branch name fails |
+| `dataset_digest` | One `sha256:` dataset digest across markers |
+| `agoge_commit` | The Agoge manifest has a 40-hex commit and `dirty: false` |
+| `device` | Every sample reports compute capability `12.0` |
+| `capability_bound` | Samples bind to `capability.json` |
+| `joined` | At least one train-phase join, none refused |
+| `profile_window` | The window is complete, records at least one kernel, and contains a sample joined to training on the same host and GPU |
+| `profiler_overhead` | Agoge measured a ratio, which needs an unprofiled step in the same run |
+| `sampler_overhead` | `overhead_ok` is true |
+| `headroom` | `floor_held` and the derived host floor both hold (≥2048 MiB) |
+| `throughput` | Agoge's counters give tokens/s, with at least one step interval |
+| `energy` | J/step and J/token are both emitted |
+
+`verify` carries forward the recorded BKL checkout identity. Independent
+confirmation of that identity requires the original checkout or build provenance.
+`bkl_git_at_assembly` is the checkout that ran `assemble`; the sampler does not
+record a commit of its own. A missing metric that a gate does not need, such as
+`temperature_memory` on this card, stays null and is counted in
+`field_status_counts`.
+
+CPU tests: `python3 tools/check_f0_bundle.py`. They use NVML fakes and a
+synthetic Agoge stream, so they do not accept a live run.
+
 ## Mapping later (Theseus / Thalamic)
 
 Field names here can be copied or aliased into a Machine Physiology /

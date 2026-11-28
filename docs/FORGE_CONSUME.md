@@ -71,7 +71,9 @@ implemented here. Derived tokens/s, step-time, peak VRAM / min headroom, and
 approximate board-power energy live in
 [`f0-efficiency-metrics.md`](f0-efficiency-metrics.md)
 (`bkl.f0_efficiency.v1`, #55). That summary does not replace the #44
-train-fit table.
+train-fit table. `tools/f0_bundle.py` packages one run's markers, samples, and
+profile window, and gates its provenance
+([`f0-correlation-schema.md`](f0-correlation-schema.md)).
 
 ## What forge must not do
 

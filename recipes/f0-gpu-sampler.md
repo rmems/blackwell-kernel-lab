@@ -14,11 +14,27 @@ Markers: Agoge writes `runs/<run_name>/telemetry/agoge-markers.jsonl`
 python3 tools/check_f0_gpu_sampler.py
 python3 tools/check_f0_correlation.py
 python3 tools/check_nvml_capability.py
+python3 tools/check_f0_bundle.py
 ```
 
 Expected: fake-backend scenarios pass, including missing, permission-denied,
 and device-lost rows whose `value` is null. This does not accept a live
 canary.
+
+## Before a qualifying run
+
+The bundle gates fail unless these hold. All of them live outside this repo:
+
+- The Agoge trainer sets `include_num_input_tokens_seen`, or `tokens_accepted`
+  stays null and the `throughput` and `energy` gates fail.
+- The config pins `revision` to a full commit SHA. `configs/minicpm5_canary.yaml`
+  does not, so use a host overlay.
+- `dataset_path` is a file. Agoge cannot digest a directory, and a null digest
+  fails `dataset_digest`.
+- The config runs at least two optimizer steps, so a step outside the window
+  gives the profiler a baseline. The stock canary (`gradient_accumulation_steps:
+  8`, ten rows) runs one.
+- The Agoge checkout is clean, or `agoge_commit` fails.
 
 ## Live canary (ShipOfTheseus)
 
@@ -38,7 +54,7 @@ nvidia-smi --query-gpu=name,memory.total,memory.used,memory.free --format=csv
 ```
 
 If free VRAM is below 2048 MiB, stop. From this repo, with `AGOGE` set to
-an agoge-forger checkout:
+an agoge-forger checkout and `AGOGE_CONFIG` to the host overlay:
 
 ```bash
 set -euo pipefail
@@ -46,14 +62,20 @@ RUN_ID="minicpm5-canary-$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p results
 cleanup() { python3 tools/f0_gpu_sampler.py stop --run-id "$RUN_ID" || true; }
 trap cleanup EXIT
-python3 tools/f0_gpu_sampler.py start --run-id "$RUN_ID"
+python3 tools/f0_gpu_sampler.py start --run-id "$RUN_ID" --cadence-ms 200
 (
   cd "$AGOGE"
   uv run agoge train-qlora \
-    --config /home/raulmc/agoge-data/scratch/smoke/configs/local_minicpm5_canary.yaml \
-    --run-id "$RUN_ID"
+    --config "$AGOGE_CONFIG" \
+    --run-id "$RUN_ID" \
+    --profile-window train:2-2
 )
+python3 tools/f0_gpu_sampler.py stop --run-id "$RUN_ID"
+trap - EXIT
 ```
+
+The 200 ms cadence gives a one-step window more than one sample; the overhead
+budget scales with it. `train:2-2` leaves step 1 as the unprofiled baseline.
 
 `start` requires compute capability **12.0** unless
 `--allow-other-compute-capability` is set. A non-zero `start` skips the
@@ -68,21 +90,19 @@ results/f0-sampler/$RUN_ID/clock-skew.json
 results/f0-sampler/$RUN_ID/overhead.json
 ```
 
-Join and derive. Point `--markers` at the Agoge run's
-`telemetry/agoge-markers.jsonl` (the run directory name is Agoge's, not
-`$RUN_ID`):
+Assemble the bundle right after the run, because Agoge resets its marker file
+when the run name repeats. The run directory name is Agoge's, not `$RUN_ID`:
 
 ```bash
-python3 tools/check_f0_correlation.py \
-  --markers "$AGOGE/runs/<run_name>/telemetry/agoge-markers.jsonl" \
-  --samples "results/f0-sampler/$RUN_ID/samples.jsonl" \
-  --clock-skew "results/f0-sampler/$RUN_ID/clock-skew.json"
-python3 tools/summarize_f0_efficiency.py \
-  --markers "$AGOGE/runs/<run_name>/telemetry/agoge-markers.jsonl" \
-  --samples "results/f0-sampler/$RUN_ID/samples.jsonl" \
-  --out "results/f0-sampler/$RUN_ID/efficiency.json" \
-  --report "results/f0-sampler/$RUN_ID/efficiency.md"
+python3 tools/f0_bundle.py assemble \
+  --sampler-dir "results/f0-sampler/$RUN_ID" \
+  --agoge-run-dir "$AGOGE/runs/<run_name>"
+python3 tools/f0_bundle.py verify --bundle-dir "results/f0-sampler/$RUN_ID"
 ```
+
+This copies the Agoge inputs next to the samples and writes `efficiency.json`,
+`efficiency.md`, and `bundle.json`. Exit 1 lists the failed gates
+([`f0-correlation-schema.md`](../docs/f0-correlation-schema.md)).
 
 Expected on a successful canary:
 
@@ -91,6 +111,10 @@ Expected on a successful canary:
 - `overhead.json` records `cadence_ms`, jitter, and `collect_duration_ns`
 - `floor_held` is true only when sampled free memory stayed ≥ 2048 MiB
 - missing sensors stay null; they do not show up as `0`
+- `bundle.json` has `qualified: true`
+
+Run the same commands with the Granite overlay and a Granite run id. There is
+no Granite-specific schema or gate.
 
 `results/` stays gitignored. CPU fixtures are the CI evidence. A live
 overhead number and a joined MiniCPM5 bundle are produced by running this
@@ -102,6 +126,7 @@ recipe on ShipOfTheseus; `ci-cpu` does not do that.
 - Default sample interval is 1000 ms. The overhead budget is a median
   collect time of at most 50 ms and at most 5% of that interval.
 - `temperature_memory` may be `unsupported` on this card.
-- `profile_window_ref` is left null. Agoge's optional `train:1-1` window
-  is a separate artifact; this sampler does not guess which samples fall
-  inside it.
+- `profile_window_ref` is left null. `tools/f0_bundle.py` attributes samples
+  to the window by Agoge's monotonic bounds.
+- A profiler overhead ratio below 1 warrants a check for warm-up effects in
+  the unprofiled baseline. Repeat with comparable steady-state steps.
