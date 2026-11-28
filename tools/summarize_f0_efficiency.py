@@ -28,7 +28,7 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 from f0_efficiency_compare import (
     load_optional_json,
-    load_optional_jsonl,
+    load_profile_rows,
     partition_physical_samples,
     profile_window_summaries,
     resolve_run_id,
@@ -145,7 +145,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--markers", type=Path, default=Path("fixtures/f0-correlation/agoge-markers.jsonl"))
     parser.add_argument("--samples", type=Path, default=Path("fixtures/f0-correlation/bkl-gpu-samples.jsonl"))
-    parser.add_argument("--profile-windows", type=Path, default=None)
+    parser.add_argument(
+        "--profile-windows", type=Path, default=None, help="Compact JSONL or Agoge profile-window.json"
+    )
     parser.add_argument("--train-fit-ref", type=Path, default=None)
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--out", type=Path, default=None, help="Write JSON summary here")
@@ -175,7 +177,7 @@ def summarize_paths(
         markers,
         samples,
         max_gap_factor=max_gap_factor,
-        profile_rows=load_optional_jsonl(profile_windows_path),
+        profile_rows=load_profile_rows(profile_windows_path),
         train_fit_ref=load_optional_json(train_fit_ref_path),
     )
 

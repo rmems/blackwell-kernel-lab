@@ -26,7 +26,7 @@ CPU_FILES = {
     "tools/check_f0_clock_skew.py", "tools/check_f0_correlation.py",
     "tools/check_f0_efficiency.py", "tools/check_f0_gpu_sampler.py",
     "tools/check_nvml_capability.py",
-    "tools/f0_clock.py", "tools/f0_efficiency_compare.py",
+    "tools/f0_agoge_window.py", "tools/f0_clock.py", "tools/f0_efficiency_compare.py",
     "tools/f0_gpu_sample.py", "tools/f0_gpu_sampler.py", "tools/f0_sampler_support.py",
     "tools/f0_sampler_harness.py",
     "tools/f0_efficiency_numbers.py", "tools/f0_efficiency_report.py",
