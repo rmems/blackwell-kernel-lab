@@ -15,8 +15,9 @@ and actionlint 1.7.12 (Linux, no GPU, no CUDA toolkit). CI installs no Python pa
 | `cmake -S kernels -B build/kernels-cpu -DBKL_ENABLE_CUDA=OFF` | verified |
 | `python3 tools/check_f0_correlation.py --markers fixtures/f0-correlation/agoge-markers.jsonl --samples fixtures/f0-correlation/bkl-gpu-samples.jsonl --clock-skew fixtures/f0-correlation/clock-skew.json` | verified |
 | `python3 tools/check_f0_clock_skew.py --fixtures fixtures/f0-correlation/clock-skew` | verified |
-| `python3 tools/check_f0_efficiency.py` | verified (21 checks) |
+| `python3 tools/check_f0_efficiency.py` | verified (24 checks) |
 | `python3 tools/summarize_f0_efficiency.py --markers fixtures/f0-correlation/agoge-markers.jsonl --samples fixtures/f0-correlation/bkl-gpu-samples.jsonl --profile-windows fixtures/f0-efficiency/profile-windows.jsonl --train-fit-ref fixtures/f0-efficiency/train-fit-reference.json --print-json` | verified |
+| `python3 tools/check_f0_bundle.py` | verified (14 checks) |
 | `python3 tools/check_nvml_capability.py` | verified |
 | `python3 tools/check_gpu_ci_policy.py` | verified |
 | `python3 tools/test_gpu_ci_policy.py` | verified |

@@ -53,10 +53,13 @@ is not killed, and `run` keeps waiting until the trainer exits, then writes
 `clock-skew.json` and `overhead.json`.
 
 Samples copy `capability_digest`, host, and GPU identity from the snapshot.
-`profile_window_ref` stays null. Phase, step, and token counters are not
-inferred from utilization. Join them from Agoge's
-`runs/<run_name>/telemetry/agoge-markers.jsonl`
+`profile_window_ref` stays null; the summary attributes samples to a window by
+Agoge's monotonic bounds ([`f0-efficiency-metrics.md`](f0-efficiency-metrics.md)).
+Phase, step, and token counters are not inferred from utilization. Join them
+from Agoge's `runs/<run_name>/telemetry/agoge-markers.jsonl`
 ([agoge-forger#147](https://github.com/rmems/agoge-forger/pull/147)).
+`tools/f0_bundle.py` packages one run and checks it against the
+[bundle gates](f0-correlation-schema.md#correlated-bundle-bklf0_bundlev1).
 
 ## Measurements
 
@@ -102,6 +105,29 @@ from the MiniCPM5 canary in `recipes/f0-gpu-sampler.md`.
 
 Every physical metric read `ok` except `temperature_memory`, which this
 driver reports as `unsupported` and the sample keeps as null.
+
+### Real Agoge emitter on ShipOfTheseus (no training)
+
+2026-11-02, WSL2 Ubuntu, RTX 5080 (`12.0`), Agoge `442e0306`. Agoge's real
+telemetry session and callback ran six ~0.7 s steps of a 1024×1024 matmul with
+a `train:3-3` window, under the live sampler at 200 ms (44 MiB allocated). This
+checks the emitter ↔ tooling contract only. It is **not** training and not a
+qualified bundle: the revision is pasted in and the dataset is a stub.
+
+| Field | Value |
+|---|---|
+| samples / joined / inside window | 42 / 25 / 4 |
+| step time mean | 0.704 s |
+| `overhead_ratio` | 0.0141 (`overhead_ok: true`) |
+| profiled / unprofiled step | 0.724 s / 0.700 s (ratio 1.03) |
+| min headroom | 10793 MiB |
+| failed gates | `throughput`, `energy` |
+
+Those two gates fail because Agoge's trainer does not set
+`include_num_input_tokens_seen`, so `tokens_accepted` stays null. A repeat with
+that flag on passed all 14 gates (181 tokens/s), but its first step absorbed
+CUDA startup (6.4 s), which pulled the profiler ratio down to 0.39. A ratio
+below 1 in that run reflects the warm-up cost in the baseline.
 
 ## Headroom
 

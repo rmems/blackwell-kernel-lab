@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""CPU tests for correlated F0 bundles (no GPU, NVML fakes).
+
+The sampler side is the real sampler on the fake backend. The Agoge side copies
+the event order and GPU identity that agoge-forger emits: lifecycle markers with
+null counters, step_begin(N+1) right after step_end(N), a torch-style bare uuid,
+and ``pci_bus_id`` holding a bus number. Synthetic; this is not a live capture.
+See docs/f0-correlation-schema.md. Used by .github/workflows/ci-cpu.yml.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import math
+import sys
+import tempfile
+from collections.abc import Callable
+from datetime import timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+_TOOLS_DIR = Path(__file__).resolve().parent
+if str(_TOOLS_DIR) not in sys.path:
+    sys.path.insert(0, str(_TOOLS_DIR))
+
+import check_f0_correlation as f0corr
+import f0_bundle
+import f0_gpu_sampler as sampler
+from nvml_fakes import FakeNvmlBackend
+
+RUN_ID = "run_bundle_fixture_001"
+MINICPM5 = "openbmb/MiniCPM5-1B-Base"
+GRANITE = "ibm-granite/granite-4.1-3b-base"
+REVISION = "156170697656c48f69915b33a2fb44110242187c"
+DIGEST = "sha256:" + "a" * 64
+COMMIT = "b" * 40
+WALL0 = 1_789_408_800_000_000_000
+MONO0 = 1_000_000_000
+NS = 1_000_000_000
+SAMPLES = 8
+TOKENS_PER_STEP = 128
+STEPS = 4
+FLOOR = 2048
+
+
+class CheckError(Exception):
+    """A bundle assertion failed."""
+
+
+def require(condition: object, message: str) -> None:
+    if not condition:
+        raise CheckError(message)
+
+
+def close(actual: float | None, expected: float, message: str) -> None:
+    require(actual is not None, f"{message}: got None, expected {expected}")
+    require(math.isclose(actual, expected, rel_tol=0.0, abs_tol=1e-6), f"{message}: {actual} != {expected}")
+
+
+def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+def read_json(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, obj: dict[str, Any]) -> None:
+    path.write_text(json.dumps(obj, indent=2) + "\n", encoding="utf-8")
+
+
+def sample_dir(tmp: Path, fake: str = "full-support") -> Path:
+    options = sampler.SampleOptions(
+        run_id=RUN_ID,
+        out_root=tmp / "sampler",
+        cadence_ms=1000,
+        max_duration_s=60,
+        max_samples=SAMPLES,
+        hostname="ShipOfTheseus",
+        fake=fake,
+    )
+    code = sampler.sample_run(options, clock=sampler.ScriptedClock(WALL0, MONO0))
+    require(code == 0, f"fake sampler exit {code}")
+    return tmp / "sampler" / RUN_ID
+
+
+def torch_identity() -> dict[str, Any]:
+    nvml = FakeNvmlBackend("full-support").identity(0)
+    return {
+        "pci_bus_id": "1",
+        "uuid": nvml.uuid.removeprefix("GPU-"),
+        "name": nvml.name,
+        "compute_capability": "12.0",
+    }
+
+
+class Stream:
+    """Stamps markers on the sampler's clock, offset from its first sample."""
+
+    def __init__(self, first_sample: dict[str, Any], model_id: str) -> None:
+        self.first = first_sample
+        self.model_id = model_id
+        self.rows: list[dict[str, Any]] = []
+
+    def stamp(self, offset_s: float) -> tuple[str, int]:
+        when = f0corr.parse_rfc3339_utc(self.first["timestamp_utc"]) + timedelta(seconds=offset_s)
+        text = when.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return text, self.first["monotonic_ns"] + int(offset_s * NS)
+
+    def emit(self, offset_s: float, event: str, phase: str, step: int, tokens: int | None = None) -> None:
+        timestamp, monotonic_ns = self.stamp(offset_s)
+        self.rows.append(
+            {
+                "schema_version": "bkl.f0_correlation.v1",
+                "record_kind": "agoge_marker",
+                "agoge_run_id": RUN_ID,
+                "host": {"hostname": "ShipOfTheseus"},
+                "gpu": torch_identity(),
+                "timestamp_utc": timestamp,
+                "monotonic_ns": monotonic_ns,
+                "collector": {"id": "agoge-forger", "version": "fixture"},
+                "cadence_ms": None,
+                "event": event,
+                "model_id": self.model_id,
+                "model_revision": REVISION,
+                "dataset": {"id": "tiny_sft.jsonl", "split": "train", "config_digest": DIGEST},
+                "phase": phase,
+                "global_step": step,
+                "microstep": None,
+                "tokens_accepted": tokens,
+                "examples_accepted": None,
+            }
+        )
+
+
+def agoge_markers(first_sample: dict[str, Any], model_id: str) -> list[dict[str, Any]]:
+    """One second per optimizer step, on offsets that never land on the 1 s sample grid."""
+    stream = Stream(first_sample, model_id)
+    stream.emit(0.2, "run_start", "setup", 0)
+    stream.emit(1.5, "train_start", "train", 0)
+    for step in range(1, STEPS + 1):
+        start = 0.5 + step
+        stream.emit(start + 0.001, "step_begin", "train", step)
+        stream.emit(start + 1.0, "step_end", "train", step, tokens=step * TOKENS_PER_STEP)
+    stream.emit(5.6, "train_end", "train", STEPS)
+    return stream.rows
+
+
+def profile_window(first_sample: dict[str, Any]) -> dict[str, Any]:
+    """Step 2 of the stream above, spelled the way Agoge's session writes it."""
+    timestamp = first_sample["timestamp_utc"]
+    return {
+        "schema_version": "bkl.f0_correlation.v1",
+        "record_kind": "agoge_profile_window",
+        "agoge_run_id": RUN_ID,
+        "host": {"hostname": "ShipOfTheseus"},
+        "gpu": torch_identity(),
+        "timestamp_utc": timestamp,
+        "monotonic_ns": first_sample["monotonic_ns"] + int(5.7 * NS),
+        "collector": {"id": "agoge-forger", "version": "fixture"},
+        "cadence_ms": None,
+        "profile_window_id": f"{RUN_ID}:train:2-2",
+        "phase": "train",
+        "start_step": 2,
+        "end_step": 2,
+        "actual_end_step": 2,
+        "complete": True,
+        "monotonic_ns_start": first_sample["monotonic_ns"] + int(2.5 * NS),
+        "monotonic_ns_end": first_sample["monotonic_ns"] + int(3.5 * NS),
+        "backend": "torch",
+        "overhead": {"status": "ok", "profiled_step_mean_s": 1.1, "unprofiled_step_mean_s": 1.0, "ratio": 1.1},
+        "kernels": [
+            {"name": "fixture_gemm", "family": "gemm", "count": 2, "duration_us": {"sum": 8000.0, "unit": "us"}}
+        ],
+        "kernel_duration": {"status": "ok", "p50": 12.0, "p95": 40.0, "sum": 8000.0, "count": 4, "unit": "us"},
+        "sync": {"status": "ok", "count": 1, "duration_us": {"sum": 1100.0, "unit": "us"}},
+        "transfers": {"status": "unavailable", "h2d_us": None, "d2h_us": None},
+    }
+
+
+def agoge_manifest() -> dict[str, Any]:
+    return {
+        "timestamp": "2026-09-14T18:00:00Z",
+        "git": {"commit": COMMIT, "branch": "main", "dirty": False},
+        "config": {},
+        "metrics": {"telemetry": {"agoge_run_id": RUN_ID}},
+    }
+
+
+def write_agoge_run(root: Path, first_sample: dict[str, Any], model_id: str) -> Path:
+    run_dir = root / "agoge-run"
+    (run_dir / "telemetry").mkdir(parents=True)
+    write_jsonl(run_dir / "telemetry/agoge-markers.jsonl", agoge_markers(first_sample, model_id))
+    write_json(run_dir / "telemetry/profile-window.json", profile_window(first_sample))
+    write_json(run_dir / "manifest.json", agoge_manifest())
+    return run_dir
+
+
+def prepared(tmp: Path, model_id: str = MINICPM5, fake: str = "full-support") -> tuple[Path, Path]:
+    bundle_dir = sample_dir(tmp, fake)
+    first = f0corr.load_jsonl(bundle_dir / "samples.jsonl")[0]
+    return bundle_dir, write_agoge_run(tmp, first, model_id)
+
+
+def run_tool(*argv: str) -> tuple[int, str]:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = f0_bundle.main(["f0_bundle.py", *argv])
+    return code, out.getvalue()
+
+
+def assemble(bundle_dir: Path, run_dir: Path) -> tuple[int, str]:
+    return run_tool("assemble", "--sampler-dir", str(bundle_dir), "--agoge-run-dir", str(run_dir))
+
+
+def failed_gates(bundle_dir: Path) -> set[str]:
+    record = read_json(bundle_dir / "bundle.json")
+    return {gate["name"] for gate in record["gates"] if not gate["passed"]}
+
+
+def in_tmp(fn: Callable[[Path], None]) -> Callable[[], None]:
+    def run() -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            fn(Path(raw))
+
+    return run
+
+
+def check_qualified_numbers(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 0, f"expected qualified bundle:\n{output}")
+    summary = read_json(bundle_dir / "efficiency.json")
+    require(summary["coverage"]["joined_count"] > 0, "torch and NVML identities must join")
+    require(summary["step_time"]["count"] == STEPS, "one interval per optimizer step")
+    close(summary["step_time"]["mean"], 1.0, "step time is a step, not the gap between steps")
+    close(summary["throughput"]["tokens_per_s"], 128.0, "tokens/s ignores null lifecycle counters")
+    close(summary["energy"]["approximate_joules_per_step"], 135.0, "180 W over 3 s, 4 steps")
+    close(summary["energy"]["approximate_joules_per_token"], 0.9375, "180 W over 2 s, 384 tokens")
+    require(summary["energy"]["rates_omitted_reason"] is None, "sampler bracketing the trainer stays aligned")
+    require(summary["energy"]["pairs_integrated"] == SAMPLES - 1, "whole-run energy keeps every sample")
+
+
+def check_window_is_attributed_by_interval(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    assemble(bundle_dir, run_dir)
+    window = read_json(bundle_dir / "efficiency.json")["profile_windows"][0]
+    require(window["profile_window_ref"] == f"{RUN_ID}:train:2-2", "window id comes from Agoge")
+    require(window["sample_count"] == 1, "one 1 s sample falls inside the 1 s window")
+    require(window["joined_phases"] == ["train"], "phase comes from the marker join")
+    compact = window["compact_summary"]
+    require(compact["kernel_count"] == 4, "kernel count from Agoge")
+    close(compact["kernel_time_ms"], 8.0, "kernel time from microseconds")
+    close(compact["runtime_ms"], 1000.0, "window wall time from Agoge's bounds")
+    require(compact["h2d_ms"] is None, "unavailable transfers stay null")
+    for sample in f0corr.load_jsonl(bundle_dir / "samples.jsonl"):
+        require(sample["profile_window_ref"] is None, "recorded samples are not rewritten")
+
+
+def check_same_contract_for_granite(tmp: Path) -> None:
+    (tmp / "mini").mkdir()
+    (tmp / "granite").mkdir()
+    mini_dir, mini_run = prepared(tmp / "mini", MINICPM5)
+    granite_dir, granite_run = prepared(tmp / "granite", GRANITE)
+    require(assemble(mini_dir, mini_run)[0] == 0, "MiniCPM5 qualifies")
+    require(assemble(granite_dir, granite_run)[0] == 0, "Granite qualifies through the same gates")
+    mini = read_json(mini_dir / "efficiency.json")
+    granite = read_json(granite_dir / "efficiency.json")
+    require(granite["run"]["model_id"] == GRANITE, "Granite model id survives")
+    for key in ("step_time", "throughput", "energy", "vram"):
+        require(mini[key] == granite[key], f"{key} must not depend on the model")
+
+
+def check_missing_stays_explicit(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp, fake="partial-support")
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 0, f"an unsupported memory temperature is not a failure:\n{output}")
+    counts = read_json(bundle_dir / "bundle.json")["field_status_counts"]["temperature_memory"]
+    require(counts["unsupported"] == SAMPLES and counts["ok"] == 0, f"unsupported stays counted: {counts}")
+
+
+def check_missing_power_blocks_rates(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    samples = f0corr.load_jsonl(bundle_dir / "samples.jsonl")
+    samples[3]["power"] = {"value": None, "unit": "W", "status": "unavailable"}
+    write_jsonl(bundle_dir / "samples.jsonl", samples)
+    code, _output = assemble(bundle_dir, run_dir)
+    require(code == 1, "missing power inside the window must not qualify")
+    require(failed_gates(bundle_dir) == {"energy"}, f"only energy fails: {failed_gates(bundle_dir)}")
+    energy = read_json(bundle_dir / "efficiency.json")["energy"]
+    require(energy["approximate_joules_per_step"] is None, "a gap never becomes 0 W")
+    require(energy["rates_omitted_reason"] == "energy_window_mismatch", "record why rates are omitted")
+
+
+def edit_markers(run_dir: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    path = run_dir / "telemetry/agoge-markers.jsonl"
+    rows = f0corr.load_jsonl(path)
+    for row in rows:
+        change(row)
+    write_jsonl(path, rows)
+
+
+def edit_window(run_dir: Path, **updates: Any) -> None:
+    path = run_dir / "telemetry/profile-window.json"
+    write_json(path, {**read_json(path), **updates})
+
+
+def unpinned_revision(_bundle: Path, run_dir: Path) -> None:
+    edit_markers(run_dir, lambda row: row.update(model_revision="unpinned"))
+
+
+def branch_revision(_bundle: Path, run_dir: Path) -> None:
+    edit_markers(run_dir, lambda row: row.update(model_revision="main"))
+
+
+def no_dataset_digest(_bundle: Path, run_dir: Path) -> None:
+    edit_markers(run_dir, lambda row: row["dataset"].update(config_digest=None))
+
+
+def dirty_agoge(_bundle: Path, run_dir: Path) -> None:
+    write_json(run_dir / "manifest.json", {**agoge_manifest(), "git": {"commit": COMMIT, "dirty": True}})
+
+
+def no_manifest(_bundle: Path, run_dir: Path) -> None:
+    (run_dir / "manifest.json").unlink()
+
+
+def failed_run(_bundle: Path, run_dir: Path) -> None:
+    path = run_dir / "telemetry/agoge-markers.jsonl"
+    rows = f0corr.load_jsonl(path)
+    write_jsonl(path, [*rows[:-1], {**rows[-1], "event": "run_failed", "phase": "failed"}])
+
+
+def no_tokens(_bundle: Path, run_dir: Path) -> None:
+    edit_markers(run_dir, lambda row: row.update(tokens_accepted=None))
+
+
+def no_window(_bundle: Path, run_dir: Path) -> None:
+    (run_dir / "telemetry/profile-window.json").unlink()
+
+
+def incomplete_window(_bundle: Path, run_dir: Path) -> None:
+    edit_window(run_dir, complete=False)
+
+
+def window_between_samples(bundle_dir: Path, run_dir: Path) -> None:
+    first = f0corr.load_jsonl(bundle_dir / "samples.jsonl")[0]
+    edit_window(
+        run_dir,
+        monotonic_ns_start=first["monotonic_ns"] + int(2.2 * NS),
+        monotonic_ns_end=first["monotonic_ns"] + int(2.8 * NS),
+    )
+
+
+def no_profiler_baseline(_bundle: Path, run_dir: Path) -> None:
+    edit_window(run_dir, overhead={"status": "unavailable", "reason": "one step", "ratio": None})
+
+
+def floor_breach(bundle_dir: Path, _run_dir: Path) -> None:
+    path = bundle_dir / "samples.jsonl"
+    samples = f0corr.load_jsonl(path)
+    for sample in samples:
+        sample["headroom"] = {"value": 1000, "unit": "MiB", "status": "ok"}
+        sample["vram_free"] = {"value": 1000, "unit": "MiB", "status": "ok"}
+    write_jsonl(path, samples)
+    write_json(bundle_dir / "overhead.json", {**read_json(bundle_dir / "overhead.json"), "floor_held": False})
+
+
+def sampler_over_budget(bundle_dir: Path, _run_dir: Path) -> None:
+    write_json(bundle_dir / "overhead.json", {**read_json(bundle_dir / "overhead.json"), "overhead_ok": False})
+
+
+def foreign_manifest(_bundle: Path, run_dir: Path) -> None:
+    other = {**agoge_manifest(), "metrics": {"telemetry": {"agoge_run_id": "another-run"}}}
+    write_json(run_dir / "manifest.json", other)
+
+
+def foreign_gpu(_bundle: Path, run_dir: Path) -> None:
+    edit_markers(run_dir, lambda row: row["gpu"].update(uuid="aaaaaaaa-0000"))
+
+
+NOT_QUALIFIED = (
+    ("unpinned_revision", unpinned_revision, {"model_revision"}),
+    ("branch_revision", branch_revision, {"model_revision"}),
+    ("no_dataset_digest", no_dataset_digest, {"dataset_digest"}),
+    ("dirty_agoge", dirty_agoge, {"agoge_commit"}),
+    ("no_manifest", no_manifest, {"agoge_commit"}),
+    ("failed_run", failed_run, {"run_completed"}),
+    ("no_tokens", no_tokens, {"throughput", "energy"}),
+    ("no_window", no_window, {"profile_window", "profiler_overhead"}),
+    ("incomplete_window", incomplete_window, {"profile_window"}),
+    ("window_between_samples", window_between_samples, {"profile_window"}),
+    ("no_profiler_baseline", no_profiler_baseline, {"profiler_overhead"}),
+    ("floor_breach", floor_breach, {"headroom"}),
+    ("sampler_over_budget", sampler_over_budget, {"sampler_overhead"}),
+    ("foreign_manifest", foreign_manifest, {"run_identity"}),
+    ("foreign_gpu", foreign_gpu, {"joined", "headroom", "energy", "profile_window"}),
+)
+
+
+def check_not_qualified(tmp: Path) -> None:
+    for name, mutate, expected in NOT_QUALIFIED:
+        root = tmp / name
+        root.mkdir()
+        bundle_dir, run_dir = prepared(root)
+        mutate(bundle_dir, run_dir)
+        code, output = assemble(bundle_dir, run_dir)
+        require(code == 1, f"{name}: must not qualify:\n{output}")
+        found = failed_gates(bundle_dir)
+        require(found == expected, f"{name}: failed {sorted(found)}, expected {sorted(expected)}")
+
+
+def check_verify_reproduces(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "assemble")
+    (run_dir / "telemetry/agoge-markers.jsonl").write_text("", encoding="utf-8")
+    code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+    require(code == 0, f"an Agoge rerun resetting its marker file must not matter:\n{output}")
+    require("reproduced" in output, "verify reports reproduction")
+
+
+def check_verify_detects_tampering(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "assemble")
+    samples = f0corr.load_jsonl(bundle_dir / "samples.jsonl")
+    samples[2]["power"]["value"] = 90.0
+    write_jsonl(bundle_dir / "samples.jsonl", samples)
+    code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+    require(code == 1 and "samples.jsonl" in output, f"edited samples must fail verify: {output}")
+
+
+def check_verify_refuses_not_qualified(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    unpinned_revision(bundle_dir, run_dir)
+    require(assemble(bundle_dir, run_dir)[0] == 1, "assemble reports failed gates")
+    code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+    require(code == 1 and "qualified=False" in output, f"reproducible is not qualified: {output}")
+    path = bundle_dir / "bundle.json"
+    write_json(path, {**read_json(path), "qualified": True})
+    code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+    require(code == 1 and "does not reproduce" in output, f"edited qualification must fail: {output}")
+
+
+def check_verify_rejects_edited_outputs(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "assemble")
+    for name in ("efficiency.json", "efficiency.md"):
+        path = bundle_dir / name
+        original = path.read_bytes()
+        path.write_bytes(b"edited")
+        code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+        require(code == 1 and name in output, f"edited {name} must fail: {output}")
+        path.write_bytes(original)
+
+
+def check_recorded_inputs_are_immutable(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "assemble")
+    require(assemble(bundle_dir, run_dir)[0] == 0, "same bytes may assemble again")
+    unpinned_revision(bundle_dir, run_dir)
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and "immutable" in output, f"different bytes must be refused: {output}")
+
+
+def check_requires_markers(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    (run_dir / "telemetry/agoge-markers.jsonl").unlink()
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and "agoge-markers.jsonl" in output, f"no markers, no bundle: {output}")
+    require(not (bundle_dir / "bundle.json").exists(), "no bundle record without markers")
+
+
+def check_compact_jsonl_still_loads(tmp: Path) -> None:
+    from f0_efficiency_compare import load_profile_rows
+
+    path = tmp / "two.jsonl"
+    write_jsonl(path, [{"profile_window_ref": "a"}, {"profile_window_ref": "b"}])
+    require(len(load_profile_rows(path)) == 2, "multi-row compact JSONL")
+    write_json(tmp / "one.json", profile_window({"timestamp_utc": "2026-09-14T18:00:00Z", "monotonic_ns": 0}))
+    require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
+
+
+def check_floor_constant() -> None:
+    require(sampler.HEADROOM_FLOOR_MIB == FLOOR, "host floor is 2048 MiB")
+
+
+CASES = (
+    ("qualified_numbers", in_tmp(check_qualified_numbers)),
+    ("window_is_attributed_by_interval", in_tmp(check_window_is_attributed_by_interval)),
+    ("same_contract_for_granite", in_tmp(check_same_contract_for_granite)),
+    ("missing_stays_explicit", in_tmp(check_missing_stays_explicit)),
+    ("missing_power_blocks_rates", in_tmp(check_missing_power_blocks_rates)),
+    ("not_qualified", in_tmp(check_not_qualified)),
+    ("verify_reproduces", in_tmp(check_verify_reproduces)),
+    ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),
+    ("verify_refuses_not_qualified", in_tmp(check_verify_refuses_not_qualified)),
+    ("verify_rejects_edited_outputs", in_tmp(check_verify_rejects_edited_outputs)),
+    ("recorded_inputs_are_immutable", in_tmp(check_recorded_inputs_are_immutable)),
+    ("requires_markers", in_tmp(check_requires_markers)),
+    ("compact_jsonl_still_loads", in_tmp(check_compact_jsonl_still_loads)),
+    ("floor_constant", check_floor_constant),
+)
+
+
+def main(argv: list[str]) -> int:
+    del argv
+    failed = 0
+    for name, fn in CASES:
+        try:
+            fn()
+        except (CheckError, f0corr.SchemaError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+            print(f"FAIL {name}: {error}", file=sys.stderr)
+            failed += 1
+            continue
+        print(f"ok  {name}")
+    if failed:
+        print(f"{failed} F0 bundle checks failed", file=sys.stderr)
+        return 1
+    print(f"{len(CASES)} F0 bundle checks ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
