@@ -119,8 +119,9 @@ utilization. Ordinary Agoge runs do not require a profiler.
 sample with a null ref belongs to that window when its `monotonic_ns` is inside
 Agoge's `monotonic_ns_start` / `monotonic_ns_end` on the same host, GPU and
 run. An explicit ref must also match the window ID. Samples are not rewritten.
-`runtime_ms` is the window's wall time, `kernel_time_ms` is the sum of kernel
-durations, and evidence Agoge marked unavailable stays null.
+`runtime_ms` measures window wall time. `cuda_event_time_ms` and
+`cuda_event_count` include transfers in Agoge's CUDA event aggregate.
+`actual_end_step` records where capture ended. Unavailable evidence stays null.
 
 ## Train-fit comparison (#44)
 

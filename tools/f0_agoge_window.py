@@ -78,6 +78,7 @@ def _window_status(row: dict[str, Any]) -> Any:
 
 def compact_agoge_window(row: dict[str, Any]) -> dict[str, Any]:
     ref = row.get("profile_window_id")
+    f0corr.require_nonempty_str(row.get("agoge_run_id"), "Agoge profile window requires agoge_run_id")
     f0corr.require_nonempty_str(ref, "profile_window_id must be a non-empty string")
     transfers = _ok_block(row, "transfers")
     return {
@@ -89,15 +90,16 @@ def compact_agoge_window(row: dict[str, Any]) -> dict[str, Any]:
         "backend": row.get("backend"),
         "status": _window_status(row),
         "runtime_ms": _wall_ms(row),
-        "kernel_count": _ok_block(row, "kernel_duration").get("count"),
-        "kernel_time_ms": _sum_ms(_ok_block(row, "kernel_duration")),
+        "cuda_event_count": _ok_block(row, "kernel_duration").get("count"),
+        "cuda_event_time_ms": _sum_ms(_ok_block(row, "kernel_duration")),
         "sync_stall_ms": _sum_ms(_ok_block(row, "sync").get("duration_us")),
         "h2d_ms": _sum_ms(transfers.get("h2d_us")),
         "d2h_ms": _sum_ms(transfers.get("d2h_us")),
-        "top_kernels": _top_kernels(row),
+        "top_cuda_events": _top_kernels(row),
         "phase": row.get("phase"),
         "start_step": row.get("start_step"),
         "end_step": row.get("end_step"),
+        "actual_end_step": row.get("actual_end_step"),
         "complete": row.get("complete"),
         "monotonic_ns_start": _bound(row, "monotonic_ns_start"),
         "monotonic_ns_end": _bound(row, "monotonic_ns_end"),
@@ -110,7 +112,10 @@ def sample_in_window(record: dict[str, Any], sample: dict[str, Any]) -> bool:
     if not is_agoge_window(record) or record.get("agoge_run_id") != sample["agoge_run_id"]:
         return False
     host = record.get("host")
-    if not isinstance(host, dict) or host.get("hostname") != sample["host"]["hostname"]:
+    sample_host = sample.get("host")
+    if not isinstance(host, dict) or not isinstance(sample_host, dict):
+        return False
+    if not host.get("hostname") or host["hostname"] != sample_host.get("hostname"):
         return False
     if not f0corr.gpu_identities_match(record.get("gpu"), sample.get("gpu")):
         return False
