@@ -74,6 +74,12 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
     power = summary["power"]
     temp = summary["temperature_gpu"]
     energy = summary["energy"]
+    coverage_rows = []
+    for unit in ("step", "token"):
+        window = energy.get(f"{unit}_energy_window") or {}
+        integrated = fmt_num(window.get("integrated_span_s"))
+        requested = fmt_num(window.get("window_s"))
+        coverage_rows.append(f"| {unit} integrated / window seconds | {integrated} / {requested} |")
     return [
         "## Power / thermal",
         "",
@@ -95,8 +101,7 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
         f"| approximate joules | {fmt_num(energy.get('approximate_joules'), 'J')} |",
         f"| approximate J/step | {fmt_num(energy.get('approximate_joules_per_step'), 'J/step')} |",
         f"| approximate J/token | {fmt_num(energy.get('approximate_joules_per_token'), 'J/token')} |",
-        *[f"| {unit} integrated / window seconds | {fmt_num(window.get('integrated_span_s'))} / {fmt_num(window.get('window_s'))} |"
-          for unit in ("step", "token") for window in [energy.get(f"{unit}_energy_window") or {}]],
+        *coverage_rows,
         "",
         "## Coverage",
         "",
