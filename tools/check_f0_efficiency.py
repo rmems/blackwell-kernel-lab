@@ -369,6 +369,18 @@ def check_training_event_boundaries() -> None:
     ]
     require(f0eff.step_durations_s(rows) == [1.0, 1.0], "use completed optimizer steps")
     close(f0eff.throughput_from_markers(rows)["tokens_per_s"], 40.0, "counter-bearing window")
+    close(f0eff.throughput_from_markers(rows)["token_elapsed_s"], 1.0, "token measurement span")
+    close(f0eff.step_durations_s(rows[1:])[0], 0.999, "mid-capture first completed step")
+    sample = load_minicpm5()[1][0]
+    grid = [clone(sample, monotonic_ns=ms * 1_000_000, cadence_ms=500)
+            for ms in (0, 500, 1000, 1500, 2000, 2500)]
+    for reading in grid:
+        set_measurement(reading, "power", 100.0, "W", "ok")
+    for markers in (rows, [dict(row, event=None) for row in (rows[0], rows[2], rows[4], rows[5])]):
+        rated = f0eff.energy_rates(f0eff.integrate_board_power(grid, 3.0),
+                                   f0eff.throughput_from_markers(markers), 2, markers=markers, samples=grid)
+        close(rated["approximate_joules_per_step"], 100.0, "exclude teardown energy")
+        close(rated["approximate_joules_per_token"], 2.5, "use token counter interval")
 
 
 def check_train_fit_rejects_nan() -> None:

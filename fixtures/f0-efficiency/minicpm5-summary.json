@@ -280,11 +280,13 @@
       "value": 64.0
     },
     "elapsed_s": 2.0,
+    "example_elapsed_s": 2.0,
     "examples_accepted_delta": 1,
     "examples_per_s": 0.5,
     "marker_count": 2,
     "not_inferred_from_gpu_load": true,
     "source": "agoge_counters_and_monotonic_ns",
+    "token_elapsed_s": 2.0,
     "tokens_accepted_delta": 128,
     "tokens_per_s": 64.0
   },
