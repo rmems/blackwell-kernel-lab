@@ -245,14 +245,15 @@ def check_qualified_numbers(tmp: Path) -> None:
 
 def check_window_is_attributed_by_interval(tmp: Path) -> None:
     bundle_dir, run_dir = prepared(tmp)
-    assemble(bundle_dir, run_dir)
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 0, f"expected qualified bundle:\n{output}")
     window = read_json(bundle_dir / "efficiency.json")["profile_windows"][0]
     require(window["profile_window_ref"] == f"{RUN_ID}:train:2-2", "window id comes from Agoge")
     require(window["sample_count"] == 1, "one 1 s sample falls inside the 1 s window")
     require(window["joined_phases"] == ["train"], "phase comes from the marker join")
     compact = window["compact_summary"]
-    require(compact["kernel_count"] == 4, "kernel count from Agoge")
-    close(compact["kernel_time_ms"], 8.0, "kernel time from microseconds")
+    require(compact["cuda_event_count"] == 4, "CUDA event count from Agoge")
+    close(compact["cuda_event_time_ms"], 8.0, "CUDA event time from microseconds")
     close(compact["runtime_ms"], 1000.0, "window wall time from Agoge's bounds")
     require(compact["h2d_ms"] is None, "unavailable transfers stay null")
     for sample in f0corr.load_jsonl(bundle_dir / "samples.jsonl"):
@@ -457,6 +458,10 @@ def check_verify_rejects_edited_outputs(tmp: Path) -> None:
 
 def check_recorded_inputs_are_immutable(tmp: Path) -> None:
     bundle_dir, run_dir = prepared(tmp)
+    edit_markers(run_dir, lambda row: row.update(agoge_run_id="unrelated-canary"))
+    require(assemble(bundle_dir, run_dir)[0] == 1, "foreign run must fail")
+    require(not (bundle_dir / "agoge").exists(), "foreign markers must not poison a retry")
+    edit_markers(run_dir, lambda row: row.update(agoge_run_id=RUN_ID))
     require(assemble(bundle_dir, run_dir)[0] == 0, "assemble")
     require(assemble(bundle_dir, run_dir)[0] == 0, "same bytes may assemble again")
     unpinned_revision(bundle_dir, run_dir)

@@ -36,7 +36,7 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 import summarize_f0_efficiency as f0eff
 from f0_clock import ClockError, check_clock_skew_record
-from f0_efficiency_numbers import SummaryError
+from f0_efficiency_numbers import SummaryError, coalesced_headroom_values
 from f0_efficiency_report import write_report
 from host_cli import STDERR_DEVNULL, CalledProcessError, capture_git
 from nvml_schema import bind_samples
@@ -198,6 +198,17 @@ def _selected_window(inputs: Inputs) -> dict[str, Any] | None:
     return None
 
 
+def has_kernel_group(window: dict[str, Any]) -> bool:
+    for row in window.get("kernels") or []:
+        if not isinstance(row, dict):
+            continue
+        count = row.get("count")
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            if row.get("family") in {"gemm", "attention", "other"}:
+                return True
+    return False
+
+
 def gate_profile_window(inputs: Inputs) -> tuple[bool, str]:
     if inputs.window is None:
         return False, "no profile-window.json"
@@ -205,17 +216,16 @@ def gate_profile_window(inputs: Inputs) -> tuple[bool, str]:
     count = selected["sample_count"] if selected else 0
     kernels = inputs.window.get("kernel_duration") or {}
     status = kernels.get("status")
-    kernel_count = kernels.get("count")
+    evidence = has_kernel_group(inputs.window)
     complete = inputs.window.get("complete")
-    passed = (complete is True and status == "ok" and type(kernel_count) is int
-              and kernel_count > 0 and count > 0 and "train" in selected["joined_phases"])
+    passed = (complete is True and status == "ok" and evidence and count > 0 and "train" in selected["joined_phases"])
     return passed, f"complete={complete} kernels={status} samples_in_window={count}"
 
 
 def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
     overhead = (inputs.window or {}).get("overhead") or {}
     ratio = overhead.get("ratio")
-    passed = (overhead.get("status") == "ok" and type(ratio) in (int, float)
+    passed = (overhead.get("status") == "ok" and isinstance(ratio, (int, float)) and not isinstance(ratio, bool)
               and math.isfinite(ratio) and ratio > 0)
     return passed, f"status={overhead.get('status')} ratio={overhead.get('ratio')}"
 
@@ -228,7 +238,8 @@ def gate_sampler_overhead(inputs: Inputs) -> tuple[bool, str]:
 
 def gate_headroom(inputs: Inputs) -> tuple[bool, str]:
     vram = inputs.summary["vram"]
-    passed = inputs.overhead.get("floor_held") is True and vram.get("meets_host_floor") is True
+    covered = len(coalesced_headroom_values(inputs.samples)) == len(inputs.samples)
+    passed = covered and inputs.overhead.get("floor_held") is True and vram.get("meets_host_floor") is True
     return passed, f"effective_min_headroom_mib={vram.get('effective_min_headroom_mib')}"
 
 
@@ -289,18 +300,21 @@ def copy_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path) -> None:
             if sha256_file(target) != sha256_file(source):
                 raise BundleError(f"{target} already holds different bytes; recorded inputs are immutable")
             continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
-            staged = Path(temp.name)
-        try:
-            shutil.copyfile(source, staged)
-            try:
-                os.link(staged, target)
-            except FileExistsError:
-                if sha256_file(target) != sha256_file(staged):
-                    raise BundleError(f"{target}: another assembly recorded different bytes")
-        finally:
-            staged.unlink(missing_ok=True)
+        install_input(source, target)
+
+
+def install_input(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
+        staged = Path(temp.name)
+    try:
+        shutil.copyfile(source, staged)
+        os.link(staged, target)
+    except FileExistsError:
+        if sha256_file(target) != sha256_file(staged):
+            raise BundleError(f"{target}: another assembly recorded different bytes")
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def bkl_checkout() -> dict[str, Any]:
@@ -366,6 +380,9 @@ def assemble(sampler_dir: Path, agoge_run_dir: Path) -> int:
         for name, digest in previous["inputs"].items():
             if current.get(name) != digest:
                 raise BundleError(f"{name} changed; recorded inputs are immutable")
+    markers = f0corr.load_jsonl(agoge_run_dir / AGOGE_INPUTS[MARKERS])
+    samples = f0corr.load_jsonl(sampler_dir / "samples.jsonl")
+    f0eff.resolve_run_id(markers, samples, None)
     copy_agoge_inputs(agoge_run_dir, sampler_dir)
     digests = input_digests(sampler_dir)
     inputs = load_inputs(sampler_dir)

@@ -268,6 +268,8 @@ MiniCPM5 and Granite meet the same contract:
 | `throughput` | Agoge's counters give tokens/s, with at least one step interval |
 | `energy` | J/step and J/token are both emitted |
 
+`verify` carries forward the recorded BKL checkout identity. Independent
+confirmation of that identity requires the original checkout or build provenance.
 `bkl_git_at_assembly` is the checkout that ran `assemble`; the sampler does not
 record a commit of its own. A missing metric that a gate does not need, such as
 `temperature_memory` on this card, stays null and is counted in
