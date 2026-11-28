@@ -161,6 +161,41 @@ class GreenContextReportTests(unittest.TestCase):
         report["invocations"][0] = result
         self.assert_accepted(report)
 
+        # Its predecessor also prints as 0.007812, so the lower median can be
+        # valid at this smaller magnitude.
+        lower = invocation(0.007812, 0.007031)
+        result.update(
+            ordinary_median_ms=lower["ordinary_median_ms"],
+            improvement_percent=lower["improvement_percent"],
+            gate_pass=lower["gate_pass"],
+        )
+        report["decision"].update(passed_all_three=False, follow_up_justified=False)
+        self.assert_accepted(report)
+
+    def test_forced_upward_cuda_float_tie_cannot_flip_gate(self) -> None:
+        report = measured_report()
+        # The preceding f32 is too far away to print as 16.101562. Only the
+        # exact tie 16.1015625 can print as this sample, so the median must go up.
+        valid = invocation(17.890625, 16.101563)
+        valid["ordinary_gpu_latency_ms"] = [17.890625] * 7
+        valid["partitioned_gpu_latency_ms"] = [16.101562] * 7
+        self.assertFalse(valid["gate_pass"])
+        report["invocations"][2] = valid
+        report["decision"].update(passed_all_three=False, follow_up_justified=False)
+        self.assert_accepted(report)
+
+        false_pass = invocation(17.890625, 16.101562)
+        self.assertTrue(false_pass["gate_pass"])
+        valid.update(
+            partitioned_median_ms=false_pass["partitioned_median_ms"],
+            improvement_percent=false_pass["improvement_percent"],
+            gate_pass=false_pass["gate_pass"],
+        )
+        report["decision"].update(passed_all_three=True, follow_up_justified=True)
+        self.assert_rejected(
+            report, "invocation 3.partitioned_median_ms is 16.101562, recomputed 16.101563"
+        )
+
     def test_samples_reject_invalid_values_even_away_from_median(self) -> None:
         for invalid in (float("nan"), float("inf"), -0.1, "10", True, None, 10.1234567):
             with self.subTest(invalid=invalid):

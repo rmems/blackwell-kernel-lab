@@ -105,23 +105,30 @@ def report_number(value: float) -> float:
     return float(f"{value:.{REPORT_DECIMALS}f}")
 
 
-def rounds_up_at_sample_tie(sample_median: float, reported: float) -> bool:
-    # The v1 invocation has an odd sample count, so one GPU sample is its median.
-    # A raw CUDA float exactly halfway between two decimal ticks can print down
-    # (ties-to-even) while std::round used for the median rounds up. Accept only
-    # that specific ambiguity, not an unconditional one-tick tolerance.
+def compatible_invocation_medians(sample_median: float) -> tuple[float, ...]:
+    # With an odd sample count, one CUDA float is the input to the median.
+    # A float exactly halfway between two decimal ticks may print down
+    # (ties-to-even) while std::round used for the median rounds up.
     lower = Decimal(f"{sample_median:.{REPORT_DECIMALS}f}")
-    upper = lower + REPORT_QUANTUM
-    if reported != float(upper):
-        return False
     halfway = lower + REPORT_QUANTUM / 2
     raw = float(halfway)
     if Decimal.from_float(raw) != halfway or report_number(raw) != sample_median:
-        return False
+        return (sample_median,)
     try:
-        return struct.unpack("f", struct.pack("f", raw))[0] == raw
+        packed = struct.pack(">f", raw)
     except OverflowError:
-        return False
+        return (sample_median,)
+    if struct.unpack(">f", packed)[0] != raw:
+        return (sample_median,)
+
+    # At larger values the binary32 spacing can exceed the decimal tick. If
+    # the next smaller float prints differently, there is no lower median.
+    bits = struct.unpack(">I", packed)[0]
+    previous = struct.unpack(">f", struct.pack(">I", bits - 1))[0]
+    upper_median = float(lower + REPORT_QUANTUM)
+    if report_number(previous) == sample_median:
+        return (sample_median, upper_median)
+    return (upper_median,)
 
 
 def check_invocation_median(invocation: dict, mode: str, label: str) -> float:
@@ -145,9 +152,11 @@ def check_invocation_median(invocation: dict, mode: str, label: str) -> float:
     recomputed = median(timings)
     field = f"{mode}_median_ms"
     reported = positive_median(invocation[field], f"{label}.{field}")
+    compatible = compatible_invocation_medians(recomputed)
     require(
-        reported == recomputed or rounds_up_at_sample_tie(recomputed, reported),
-        f"{label}.{field} is {reported}, recomputed {recomputed} from {mode} GPU samples",
+        reported in compatible,
+        f"{label}.{field} is {reported}, recomputed "
+        f"{' or '.join(map(str, compatible))} from {mode} GPU samples",
     )
     # Prefer the producer's validated rounded value when the raw tie is ambiguous.
     return reported
