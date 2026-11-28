@@ -115,6 +115,31 @@ float median(std::vector<float> values) {
   return values[mid];
 }
 
+void write_samples(FILE* out, const std::vector<float>& samples) {
+  std::fprintf(out, "[");
+  const char* separator = "";
+  for (float milliseconds : samples) {
+    std::fprintf(out, "%s%.9g", separator, static_cast<double>(milliseconds));
+    separator = ", ";
+  }
+  std::fprintf(out, "]");
+}
+
+void write_timing(FILE* out, const char* cell, const std::vector<float>& eager,
+                  const std::vector<float>& graph) {
+  std::fprintf(out, "    \"%s\": {\"eager_ms\": ", cell);
+  write_samples(out, eager);
+  std::fprintf(out, ", \"graph_ms\": ");
+  write_samples(out, graph);
+  const auto [eager_min, eager_max] = std::minmax_element(eager.begin(), eager.end());
+  const auto [graph_min, graph_max] = std::minmax_element(graph.begin(), graph.end());
+  std::fprintf(out,
+               ", \"eager_median_ms\": %.9g, \"graph_median_ms\": %.9g,"
+               " \"eager_range_ms\": %.9g, \"graph_range_ms\": %.9g}",
+               median(eager), median(graph), *eager_max - *eager_min,
+               *graph_max - *graph_min);
+}
+
 // Eager launches on `stream`, already warmed.
 float bench_eager_empty(cudaStream_t stream, int iters) {
   return time_ms(stream, iters, [stream]() {
@@ -331,12 +356,18 @@ int main(int argc, char** argv) {
       "  \"workload\": {\"profile\": \"l3_graph_launch_synthetic\", \"concurrency\": 1, \"steps\": null},\n"
       "  \"metrics\": {\"tool_loop_wall_ms\": [], \"tool_loop_p50_ms\": null, \"ttft_ms\": [], \"ttft_p50_ms\": null, \"tpot_ms\": [], \"tpot_p50_ms\": null, \"tokens_per_s\": null, \"prefix_cache_hit_rate\": null, \"vram_peak_mb\": null, \"vram_free_mb\": null},\n"
       "  \"benchmarks\": {\"empty\": {\"iterations\": %d, \"eager_us_per_launch\": %.4f, \"graph_us_per_launch\": %.4f, \"speedup\": %.4f}, \"empty_chain\": {\"kernels_per_graph\": %d, \"iterations\": %d, \"eager_us_per_kernel\": %.4f, \"graph_us_per_kernel\": %.4f, \"speedup\": %.4f}, \"saxpy\": {\"elements\": %d, \"iterations\": %d, \"eager_us_per_launch\": %.4f, \"graph_us_per_launch\": %.4f, \"speedup\": %.4f}},\n"
-      "  \"notes\": \"Synthetic CUDA launch benchmark; not a model or decode workload. Explicit SAXPY buffers use 8 MiB.\"\n}\n",
+      "  \"smoke\": %s,\n  \"runs\": %d,\n  \"timing\": {\n",
       run_id, timestamp, prop.name,
       static_cast<double>(prop.totalGlobalMem) / (1024.0 * 1024.0), runtime_version,
       empty_iters, eager_empty_us, graph_empty_us, empty_speedup, kChain, chain_iters,
       eager_chain_us, graph_chain_us, chain_speedup, kSaxpyN, saxpy_iters,
-      eager_saxpy_us, graph_saxpy_us, saxpy_speedup);
+      eager_saxpy_us, graph_saxpy_us, saxpy_speedup, smoke ? "true" : "false", runs);
+  write_timing(out, "empty", eager_empty_times, graph_empty_times);
+  std::fprintf(out, ",\n");
+  write_timing(out, "empty_chain", eager_chain_times, graph_chain_times);
+  std::fprintf(out, ",\n");
+  write_timing(out, "saxpy", eager_saxpy_times, graph_saxpy_times);
+  std::fprintf(out, "\n  },\n  \"notes\": \"Synthetic CUDA launch benchmark. Explicit SAXPY buffers use 8 MiB.\"\n}\n");
   if (std::fclose(out) != 0) {
     std::perror(out_path.c_str());
     return 1;

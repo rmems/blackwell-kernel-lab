@@ -94,7 +94,7 @@ jobs:
             --out results/graph-launch-bench.json | tee /tmp/bkl_graph_launch_bench.out
           grep -Fq "device0: NVIDIA GeForce RTX 5080 compute 12.0" /tmp/bkl_graph_launch_bench.out
           test -s results/graph-launch-bench.json
-          python3 -m json.tool results/graph-launch-bench.json >/dev/null
+          python3 kernels/tools/check_graph_launch_report.py results/graph-launch-bench.json
           grep -q "bkl graph_launch_bench sm_120 ok" /tmp/bkl_graph_launch_bench.out
           ./build/kernels/src/bkl_green_ctx_bench \
             --out results/green-ctx-bench.json | tee /tmp/bkl_green_ctx_bench.out

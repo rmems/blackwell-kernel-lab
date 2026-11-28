@@ -19,6 +19,7 @@ choose its exact location, including in CI, pass `--out`:
 
 ```bash
 ./build/kernels/src/bkl_graph_launch_bench --out results/graph-launch-bench.json
+python3 kernels/tools/check_graph_launch_report.py results/graph-launch-bench.json
 ```
 
 `--smoke` shrinks iteration counts for Compute Sanitizer only; it is not a
@@ -35,7 +36,11 @@ saxpy n=1048576 iters=…  eager_us/launch=…  graph_us/launch=…  speedup=…
 bkl graph_launch_bench sm_120 ok
 ```
 
-Empty kernel ≈ launch overhead. Saxpy is 1M floats — still launch-ish, not a GEMM.
+The empty-kernel cell measures launch overhead. The 32-kernel chain shows how
+replay amortizes that overhead across several launches. SAXPY adds work on 1M
+floats. The full report retains each CUDA event duration in milliseconds,
+plus the median and max-minus-min range for eager and graph mode. The CPU
+checker recomputes the statistics and speedup from these samples.
 
 ## Notes
 
