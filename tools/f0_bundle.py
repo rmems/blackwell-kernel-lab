@@ -219,7 +219,7 @@ def gate_profile_window(inputs: Inputs) -> tuple[bool, str]:
     evidence = has_kernel_group(inputs.window)
     complete = inputs.window.get("complete")
     passed = (complete is True and status == "ok" and evidence and count > 0 and "train" in selected["joined_phases"])
-    return passed, f"complete={complete} kernels={status} samples_in_window={count}"
+    return passed, f"complete={complete} cuda_events={status} kernel_group_found={evidence} samples_in_window={count}"
 
 
 def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
@@ -238,9 +238,9 @@ def gate_sampler_overhead(inputs: Inputs) -> tuple[bool, str]:
 
 def gate_headroom(inputs: Inputs) -> tuple[bool, str]:
     vram = inputs.summary["vram"]
-    covered = len(coalesced_headroom_values(inputs.samples)) == len(inputs.samples)
-    passed = covered and inputs.overhead.get("floor_held") is True and vram.get("meets_host_floor") is True
-    return passed, f"effective_min_headroom_mib={vram.get('effective_min_headroom_mib')}"
+    missing = len(inputs.samples) - len(coalesced_headroom_values(inputs.samples))
+    passed = missing == 0 and inputs.overhead.get("floor_held") is True and vram.get("meets_host_floor") is True
+    return passed, f"effective_min_headroom_mib={vram.get('effective_min_headroom_mib')} missing_readings={missing}"
 
 
 def gate_throughput(inputs: Inputs) -> tuple[bool, str]:
