@@ -116,6 +116,11 @@ utilization. Ordinary Agoge runs do not require a profiler.
 
 ## Train-fit comparison (#44)
 
+For a partial capture beginning mid-step, the matching `step_begin` provides
+the start of the first completed step. In legacy streams, the step-energy
+window extends from the start of the first advancing interval to the end of
+the last one, including intervening microsteps.
+
 Issue [#44](https://github.com/rmems/blackwell-kernel-lab/issues/44)
 (RM-1053 / `docs/TRAIN_FIT_5080.md` when that page is on the default branch)
 remains the **concise train-fit summary** for this 16 GB host. This

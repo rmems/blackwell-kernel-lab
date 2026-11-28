@@ -213,12 +213,19 @@ def step_boundary_markers(markers: list[dict[str, Any]]) -> list[dict[str, Any]]
     boundaries = [marker for marker in ordered if marker.get("event") in STEP_BOUNDARY_EVENTS]
     first = boundaries[0]
     if first.get("event") == "step_end":
-        begin = next((m for m in ordered if m.get("event") == "step_begin"
-                      and m["global_step"] == first["global_step"]
-                      and m["monotonic_ns"] < first["monotonic_ns"]), None)
+        begin = matching_step_begin(ordered, first)
         if begin is not None:
             boundaries.insert(0, dict(begin, global_step=first["global_step"] - 1))
     return boundaries
+
+
+def matching_step_begin(markers: list[dict[str, Any]], end: dict[str, Any]) -> dict[str, Any] | None:
+    for marker in markers:
+        if marker["monotonic_ns"] >= end["monotonic_ns"]:
+            break
+        if marker.get("event") == "step_begin" and marker["global_step"] == end["global_step"]:
+            return marker
+    return None
 
 
 def marker_step_intervals(markers: list[dict[str, Any]]) -> list[tuple[int, float]]:
@@ -290,15 +297,12 @@ def throughput_from_markers(markers: list[dict[str, Any]]) -> dict[str, Any]:
         "tokens_accepted_delta": None,
         "examples_accepted_delta": None,
         "elapsed_s": None,
-        "token_elapsed_s": None,
-        "example_elapsed_s": None,
         "tokens_per_s": None,
         "examples_per_s": None,
         "agoge_reported_tokens_per_s": agoge_reported_throughput(ordered),
     }
-    if len(ordered) < 2:
-        return payload
-    payload["elapsed_s"] = r6(elapsed_s(ordered[0], ordered[-1]))
+    if len(ordered) >= 2:
+        payload["elapsed_s"] = r6(elapsed_s(ordered[0], ordered[-1]))
     tokens = counter_span(ordered, "tokens_accepted")
     examples = counter_span(ordered, "examples_accepted")
     payload["token_elapsed_s"] = r6(elapsed_s(*tokens)) if tokens else None
@@ -590,8 +594,7 @@ def energy_rates(
     boundaries = step_boundary_markers(ordered)
     advancing = [(a, b) for a, b in zip(boundaries, boundaries[1:])
                  if b["global_step"] > a["global_step"] and b["monotonic_ns"] > a["monotonic_ns"]]
-    continuous = all(a[1]["monotonic_ns"] == b[0]["monotonic_ns"] for a, b in zip(advancing, advancing[1:]))
-    bounds = (advancing[0][0]["monotonic_ns"], advancing[-1][1]["monotonic_ns"]) if advancing and continuous else None
+    bounds = (advancing[0][0]["monotonic_ns"], advancing[-1][1]["monotonic_ns"]) if advancing else None
     step_window = window_energy(samples or [], bounds, factor)
     tokens = counter_span(ordered, "tokens_accepted")
     token_window = window_energy(samples or [], marker_window_ns(list(tokens)) if tokens else None, factor)
