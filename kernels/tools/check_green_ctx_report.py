@@ -4,7 +4,7 @@
 The benchmark's own `ok` sentinel only means it produced a structurally valid
 result; it does not mean the 10% decision gate passed, and it does not prove the
 JSON is internally consistent. This checker is the part that does: it recomputes
-the background wave counts and the per-invocation improvement from the recorded
+the background wave counts, latency medians, and improvement from the recorded
 inputs and requires the report to agree with itself.
 
 Used by .github/workflows/ci-gpu.yml and by the local equivalents in
@@ -18,13 +18,20 @@ from __future__ import annotations
 
 import json
 import math
+import struct
 import sys
+from decimal import Decimal
 from pathlib import Path
+from statistics import median
 
 SCHEMA = "bkl.green_ctx_bench.v1"
 COMPUTE_CAPABILITY = "12.0"
 SAMPLES_PER_MODE = 7
 INVOCATIONS = 3
+REPORT_DECIMALS = 6
+REPORT_QUANTUM = Decimal(1).scaleb(-REPORT_DECIMALS)
+REQUIRED_IMPROVEMENT_PERCENT = 10.0
+MODES = ("ordinary", "partitioned")
 
 OUTCOMES = {
     "compile_time_api_unavailable",
@@ -45,60 +52,163 @@ def require(condition: object, message: str) -> None:
         raise ReportError(message)
 
 
+def finite_number(value: object, label: str) -> float:
+    message = f"{label} must be a finite number, got {value!r}"
+    require(type(value) in (int, float), message)
+    try:
+        number = float(value)
+    except OverflowError as error:
+        raise ReportError(message) from error
+    require(math.isfinite(number), message)
+    return number
+
+
+def positive_median(value: object, label: str) -> float:
+    number = finite_number(value, label)
+    require(number > 0, f"{label} must be positive, got {number}")
+    return number
+
+
 def check_host_headroom(host: dict) -> None:
+    required = finite_number(host["required_headroom_bytes"], "host.required_headroom_bytes")
     require(
-        host["projected_free_after_bytes"] >= host["required_headroom_bytes"],
+        finite_number(host["projected_free_after_bytes"], "host.projected_free_after_bytes")
+        >= required,
         "projected free VRAM is below the required headroom",
     )
     require(
-        host["vram_min_observed_bytes"] >= host["required_headroom_bytes"],
+        finite_number(host["vram_min_observed_bytes"], "host.vram_min_observed_bytes")
+        >= required,
         "minimum observed free VRAM is below the required headroom",
     )
 
 
 def check_background_waves(capability: dict, workload: dict) -> None:
-    per_sm = workload["background_active_blocks_per_sm"]
-    blocks = workload["background_grid_blocks"]
-    for label, sm_count in (
-        ("ordinary", capability["sm_total"]),
-        ("partitioned", capability["background_sm_count"]),
-    ):
+    per_sm = finite_number(
+        workload["background_active_blocks_per_sm"], "workload.background_active_blocks_per_sm"
+    )
+    blocks = finite_number(workload["background_grid_blocks"], "workload.background_grid_blocks")
+    for mode, sm_field in (("ordinary", "sm_total"), ("partitioned", "background_sm_count")):
+        sm_count = finite_number(capability[sm_field], f"capability.{sm_field}")
+        require(per_sm > 0 and sm_count > 0, f"{mode} background capacity must be positive")
         recomputed = blocks / (per_sm * sm_count)
-        reported = workload[f"{label}_background_waves"]
+        field = f"{mode}_background_waves"
+        reported = finite_number(workload[field], f"workload.{field}")
         require(
             math.isclose(reported, recomputed, rel_tol=0.0, abs_tol=1e-6),
-            f"{label}_background_waves is {reported}, recomputed {recomputed}",
+            f"{field} is {reported}, recomputed {recomputed}",
         )
 
 
-def check_invocations(invocations: list, required_improvement: float) -> list[bool]:
+def report_number(value: float) -> float:
+    # The JSON writer formats doubles in fixed-point with six decimal places.
+    return float(f"{value:.{REPORT_DECIMALS}f}")
+
+
+def rounds_up_at_sample_tie(sample_median: float, reported: float) -> bool:
+    # The v1 invocation has an odd sample count, so one GPU sample is its median.
+    # A raw CUDA float exactly halfway between two decimal ticks can print down
+    # (ties-to-even) while std::round used for the median rounds up. Accept only
+    # that specific ambiguity, not an unconditional one-tick tolerance.
+    lower = Decimal(f"{sample_median:.{REPORT_DECIMALS}f}")
+    upper = lower + REPORT_QUANTUM
+    if reported != float(upper):
+        return False
+    halfway = lower + REPORT_QUANTUM / 2
+    raw = float(halfway)
+    if Decimal.from_float(raw) != halfway or report_number(raw) != sample_median:
+        return False
+    try:
+        return struct.unpack("f", struct.pack("f", raw))[0] == raw
+    except OverflowError:
+        return False
+
+
+def check_invocation_median(invocation: dict, mode: str, label: str) -> float:
+    field = f"{mode}_gpu_latency_ms"
+    samples = invocation[field]
+    require(isinstance(samples, list), f"{label}.{field} must be an array")
+    require(
+        len(samples) == SAMPLES_PER_MODE,
+        f"{label}.{field} has {len(samples)} samples, expected {SAMPLES_PER_MODE}",
+    )
+    timings = []
+    for index, sample in enumerate(samples):
+        sample_label = f"{label}.{field}[{index}]"
+        timing = finite_number(sample, sample_label)
+        # A sub-resolution sample can serialize as zero; only medians must be > 0.
+        require(timing >= 0, f"{sample_label} must not be negative, got {timing}")
+        require(timing == report_number(timing), f"{sample_label} has excess precision")
+        timings.append(timing)
+
+    # statistics.median uses the sorted middle, or averages the middle pair.
+    recomputed = median(timings)
+    field = f"{mode}_median_ms"
+    reported = positive_median(invocation[field], f"{label}.{field}")
+    require(
+        reported == recomputed or rounds_up_at_sample_tie(recomputed, reported),
+        f"{label}.{field} is {reported}, recomputed {recomputed} from {mode} GPU samples",
+    )
+    # Prefer the producer's validated rounded value when the raw tie is ambiguous.
+    return reported
+
+
+def check_improvement(report: dict, ordinary: float, partitioned: float, label: str) -> float:
+    reported = finite_number(report["improvement_percent"], f"{label}.improvement_percent")
+    recomputed = 100.0 * (ordinary - partitioned) / ordinary
+    require(
+        math.isfinite(recomputed),
+        f"{label}.improvement_percent recomputes to a non-finite value",
+    )
+    require(
+        reported == report_number(recomputed),
+        f"{label}.improvement_percent is {reported}, recomputed {report_number(recomputed)}",
+    )
+    # Gates use the unformatted improvement, not the displayed six-decimal value.
+    return recomputed
+
+
+def check_invocations(
+    invocations: list, required_improvement: float
+) -> tuple[dict[str, list[float]], list[bool]]:
+    require(isinstance(invocations, list), "invocations must be an array")
     require(
         len(invocations) == INVOCATIONS,
         f"expected {INVOCATIONS} invocations, got {len(invocations)}",
     )
-
+    medians: dict[str, list[float]] = {mode: [] for mode in MODES}
     recomputed_gates = []
     for index, invocation in enumerate(invocations, start=1):
-        require(invocation["correctness"] is True, f"invocation {index} failed correctness")
-        for mode in ("ordinary", "partitioned"):
-            samples = invocation[f"{mode}_gpu_latency_ms"]
-            require(
-                len(samples) == SAMPLES_PER_MODE,
-                f"invocation {index} {mode} has {len(samples)} samples,"
-                f" expected {SAMPLES_PER_MODE}",
-            )
-        ordinary = invocation["ordinary_median_ms"]
-        recomputed_improvement = (
-            100.0 * (ordinary - invocation["partitioned_median_ms"]) / ordinary
+        label = f"invocation {index}"
+        require(invocation["correctness"] is True, f"{label} failed correctness")
+        for mode in MODES:
+            medians[mode].append(check_invocation_median(invocation, mode, label))
+        improvement = check_improvement(
+            invocation, medians["ordinary"][-1], medians["partitioned"][-1], label
         )
-        recomputed_gate = recomputed_improvement >= required_improvement
+        recomputed_gate = improvement >= required_improvement
         require(
             invocation["gate_pass"] is recomputed_gate,
-            f"invocation {index} reports gate_pass={invocation['gate_pass']},"
-            f" recomputed {recomputed_gate} from {recomputed_improvement:.4f}%",
+            f"{label} reports gate_pass={invocation['gate_pass']},"
+            f" recomputed {recomputed_gate} from {improvement:.12g}%",
         )
         recomputed_gates.append(recomputed_gate)
-    return recomputed_gates
+    return medians, recomputed_gates
+
+
+def check_summary(summary: dict, medians: dict[str, list[float]]) -> None:
+    recomputed_medians = {mode: median(medians[mode]) for mode in MODES}
+    for mode, recomputed in recomputed_medians.items():
+        field = f"{mode}_median_ms"
+        reported = positive_median(summary[field], f"summary.{field}")
+        require(
+            reported == report_number(recomputed),
+            f"summary.{field} is {reported}, recomputed {report_number(recomputed)}"
+            " from invocation medians",
+        )
+    check_improvement(
+        summary, recomputed_medians["ordinary"], recomputed_medians["partitioned"], "summary"
+    )
 
 
 def check_decision(decision: dict, recomputed_gates: list[bool]) -> None:
@@ -131,13 +241,17 @@ def check_measured(data: dict) -> None:
 
     check_background_waves(capability, data["workload"])
 
-    summary = data["summary"]
-    require(summary["ordinary_median_ms"] > 0, "ordinary median must be positive")
-    require(summary["partitioned_median_ms"] > 0, "partitioned median must be positive")
-
-    required_improvement = data["decision"]["required_improvement_percent"]
-    recomputed_gates = check_invocations(data["invocations"], required_improvement)
-    check_decision(data["decision"], recomputed_gates)
+    decision = data["decision"]
+    required_improvement = finite_number(
+        decision["required_improvement_percent"], "decision.required_improvement_percent"
+    )
+    require(
+        required_improvement == REQUIRED_IMPROVEMENT_PERCENT,
+        f"decision.required_improvement_percent must be {REQUIRED_IMPROVEMENT_PERCENT}",
+    )
+    medians, recomputed_gates = check_invocations(data["invocations"], required_improvement)
+    check_summary(data["summary"], medians)
+    check_decision(decision, recomputed_gates)
 
 
 def check_skipped(data: dict) -> None:
