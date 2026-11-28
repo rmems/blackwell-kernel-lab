@@ -3,19 +3,20 @@
 
 from __future__ import annotations
 
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 import unittest
 
-CHECKER = Path(__file__).with_name("check_green_ctx_report.py")
+from check_green_ctx_report import main as checker_main
 
 
 def invocation(ordinary: float, partitioned: float) -> dict:
     ordinary_offsets = (0.5, 1, 0, 3, -0.5, -2, -1)
     partitioned_offsets = (-1, -2, 3, 0.5, 1, -0.5, 0)
+    improvement = 100.0 * (ordinary - partitioned) / ordinary
     return {
         "ordinary_gpu_latency_ms": [round(ordinary + delta, 6) for delta in ordinary_offsets],
         "partitioned_gpu_latency_ms": [
@@ -23,9 +24,9 @@ def invocation(ordinary: float, partitioned: float) -> dict:
         ],
         "ordinary_median_ms": ordinary,
         "partitioned_median_ms": partitioned,
-        "improvement_percent": float(f"{100 * (ordinary - partitioned) / ordinary:.6f}"),
+        "improvement_percent": float(f"{improvement:.6f}"),
         "correctness": True,
-        "gate_pass": True,
+        "gate_pass": improvement >= 10.0,
     }
 
 
@@ -64,25 +65,25 @@ def measured_report() -> dict:
 
 
 class GreenContextReportTests(unittest.TestCase):
-    def run_checker(self, report: dict) -> subprocess.CompletedProcess:
+    def run_checker(self, report: dict) -> tuple[int, str, str]:
+        stdout, stderr = StringIO(), StringIO()
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "report.json"
             path.write_text(json.dumps(report), encoding="utf-8")
-            return subprocess.run(
-                [sys.executable, str(CHECKER), str(path)],
-                capture_output=True, text=True, check=False,
-            )
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                status = checker_main(["check_green_ctx_report.py", str(path)])
+        return status, stdout.getvalue(), stderr.getvalue()
 
     def assert_accepted(self, report: dict) -> None:
-        result = self.run_checker(report)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(f"outcome={report['outcome']} ok", result.stdout)
+        status, stdout, stderr = self.run_checker(report)
+        self.assertEqual(status, 0, stderr)
+        self.assertIn(f"outcome={report['outcome']} ok", stdout)
 
     def assert_rejected(self, report: dict, diagnostic: str) -> None:
-        result = self.run_checker(report)
-        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
-        self.assertIn(diagnostic, result.stderr)
-        self.assertNotIn("Traceback", result.stderr)
+        status, stdout, stderr = self.run_checker(report)
+        self.assertEqual(status, 1, stdout + stderr)
+        self.assertIn(diagnostic, stderr)
+        self.assertNotIn("Traceback", stderr)
 
     def test_consistent_measured_report_passes(self) -> None:
         self.assert_accepted(measured_report())
@@ -121,7 +122,6 @@ class GreenContextReportTests(unittest.TestCase):
         report = measured_report()
         # One invocation misses 10%, although the summary still clears it.
         report["invocations"][1] = invocation(11, 10)
-        report["invocations"][1]["gate_pass"] = False
         report["summary"].update(partitioned_median_ms=9.3, improvement_percent=15.454545)
         self.assert_rejected(report, "passed_all_three is True, recomputed False")
         report["decision"]["passed_all_three"] = False
@@ -141,6 +141,8 @@ class GreenContextReportTests(unittest.TestCase):
         result["ordinary_gpu_latency_ms"] = [32.000031] * 7
         result["partitioned_gpu_latency_ms"] = [28.800028] * 7
         self.assertEqual(result["improvement_percent"], 10.0)
+        self.assertFalse(result["gate_pass"])
+        result["gate_pass"] = True
         report["invocations"][2] = result
         self.assert_rejected(report, "invocation 3 reports gate_pass=True, recomputed False")
         result["gate_pass"] = False
