@@ -19,7 +19,7 @@ bundle is CPU-only and does not occupy the card.
 |---|---|---|
 | `agoge_marker` JSONL | agoge-forger | for tokens/s, examples/s, step-time, phase |
 | `bkl_gpu_sample` JSONL | this repo (#53) | for VRAM, power, util, temperature, energy |
-| optional compact profile JSONL | this repo (#54) | kernel/runtime fields on `profile_window_ref` |
+| optional compact profile JSONL, or Agoge `profile-window.json` | this repo (#54) / agoge-forger | kernel/runtime fields for one window |
 | optional train-fit reference JSON | this repo (#44) | comparison only; never overwrites the table |
 
 BKL **must not** infer `phase`, `global_step`, tokens/s, or step-time from GPU
@@ -113,6 +113,15 @@ The summarizer groups samples by that ref and, when `--profile-windows` is
 given, attaches the matching compact record (`runtime_ms`, `kernel_count`,
 top kernels, H2D/D2H, sync stalls). Kernel families are **not** guessed from
 utilization. Ordinary Agoge runs do not require a profiler.
+
+`--profile-windows` also accepts Agoge's `profile-window.json`
+(`agoge_profile_window`). The sampler leaves `profile_window_ref` null, so a
+sample with a null ref belongs to that window when its `monotonic_ns` is inside
+Agoge's `monotonic_ns_start` / `monotonic_ns_end` on the same host, GPU and
+run. An explicit ref must also match the window ID. Samples are not rewritten.
+`runtime_ms` measures window wall time. `cuda_event_time_ms` and
+`cuda_event_count` include transfers in Agoge's CUDA event aggregate.
+`actual_end_step` records where capture ended. Unavailable evidence stays null.
 
 ## Train-fit comparison (#44)
 

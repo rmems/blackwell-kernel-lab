@@ -383,6 +383,33 @@ def check_training_event_boundaries() -> None:
         close(rated["approximate_joules_per_token"], 2.5, "use token counter interval")
 
 
+def check_agoge_profile_identity_and_bounds() -> None:
+    from f0_efficiency_compare import load_profile_rows, profile_window_summaries
+
+    _, samples = load_minicpm5()
+    first, last = samples
+    ref = "fixture:train:2-2"
+    window = dict(first, record_kind="agoge_profile_window", profile_window_id=ref,
+                  end_step=4, actual_end_step=3, complete=False,
+                  kernel_duration={"status": "ok", "count": 2, "sum": 8000.0},
+                  monotonic_ns_start=first["monotonic_ns"], monotonic_ns_end=first["monotonic_ns"])
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "profile-window.json"
+        path.write_text(json.dumps(window, indent=2), encoding="utf-8")
+        rows = load_profile_rows(path)
+    grid = [
+        clone(first, profile_window_ref=None),
+        clone(last, profile_window_ref=ref),
+        clone(first, profile_window_ref=ref, host={"hostname": "other"}),
+        clone(first, profile_window_ref=None, gpu={"uuid": "GPU-other"}),
+    ]
+    result, = profile_window_summaries(grid, [], rows, first["agoge_run_id"])
+    compact = result["compact_summary"]
+    require(compact["actual_end_step"] == 3 and compact["end_step"] == 4, "preserve partial capture")
+    require(compact["cuda_event_count"] == 2 and compact["cuda_event_time_ms"] == 8.0, "CUDA event totals")
+    require(result["sample_count"] == 1, "Agoge samples must match identity and interval, including explicit refs")
+
+
 def check_train_fit_rejects_nan() -> None:
     bad = TRAIN_FIT.read_text().replace("2549", "NaN", 1)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
@@ -465,6 +492,7 @@ CASES = (
     ("max_gap_factor_rejects_inf", check_max_gap_factor_rejects_inf),
     ("global_step_jump_denominator", check_global_step_jump_denominator),
     ("training_event_boundaries", check_training_event_boundaries),
+    ("agoge_profile_identity_and_bounds", check_agoge_profile_identity_and_bounds),
     ("train_fit_rejects_nan", check_train_fit_rejects_nan),
     ("compare_extrema_rejects_invalid", check_compare_extrema_rejects_invalid),
     ("phase_and_profile", check_phase_and_profile),
