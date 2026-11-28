@@ -390,6 +390,8 @@ def check_agoge_profile_identity_and_bounds() -> None:
     first, last = samples
     ref = "fixture:train:2-2"
     window = dict(first, record_kind="agoge_profile_window", profile_window_id=ref,
+                  end_step=4, actual_end_step=3, complete=False,
+                  kernel_duration={"status": "ok", "count": 2, "sum": 8000.0},
                   monotonic_ns_start=first["monotonic_ns"], monotonic_ns_end=first["monotonic_ns"])
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "profile-window.json"
@@ -402,6 +404,9 @@ def check_agoge_profile_identity_and_bounds() -> None:
         clone(first, profile_window_ref=None, gpu={"uuid": "GPU-other"}),
     ]
     result, = profile_window_summaries(grid, [], rows, first["agoge_run_id"])
+    compact = result["compact_summary"]
+    require(compact["actual_end_step"] == 3 and compact["end_step"] == 4, "preserve partial capture")
+    require(compact["cuda_event_count"] == 2 and compact["cuda_event_time_ms"] == 8.0, "CUDA event totals")
     require(result["sample_count"] == 1, "Agoge samples must match identity and interval, including explicit refs")
 
 

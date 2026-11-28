@@ -108,14 +108,16 @@ def compact_agoge_window(row: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def same_host(host: Any, sample_host: Any) -> bool:
+    if not isinstance(host, dict) or not isinstance(sample_host, dict):
+        return False
+    return bool(host.get("hostname")) and host["hostname"] == sample_host.get("hostname")
+
+
 def sample_in_window(record: dict[str, Any], sample: dict[str, Any]) -> bool:
     if not is_agoge_window(record) or record.get("agoge_run_id") != sample["agoge_run_id"]:
         return False
-    host = record.get("host")
-    sample_host = sample.get("host")
-    if not isinstance(host, dict) or not isinstance(sample_host, dict):
-        return False
-    if not host.get("hostname") or host["hostname"] != sample_host.get("hostname"):
+    if not same_host(record.get("host"), sample.get("host")):
         return False
     if not f0corr.gpu_identities_match(record.get("gpu"), sample.get("gpu")):
         return False
