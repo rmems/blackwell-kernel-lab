@@ -1,4 +1,4 @@
-# Recipe: kernel ablation (#16 / RM-470)
+# Recipe: local kernel ablation (RM-1432)
 
 **L1 kernel campaign:** measure engine CUDA flags and paths — Flash Attention,
 CUDA graphs, and quantization — on **sm_120**.
@@ -22,3 +22,48 @@ sm_100**; do not assume MIG or datacenter-only features.
 | B | FlashAttn on; if no independent flag exists, mark unavailable and record the engine default |
 | C | CUDA graphs on; if no independent flag exists, mark unavailable and record the engine default |
 | D | Alternate quant (MXFP4/NVFP4); if unavailable, mark deferred |
+
+## Run with a local Ollama server
+
+Use a dedicated, idle Ollama server on loopback with the model tags already
+installed. Pause GPU CI and schedule the benchmark outside training. The
+runner checks for one sm_120 device and at least 2048 MiB free before and
+after each generation request. It verifies the loaded digest and full GPU
+residency through Ollama's running-model endpoint.
+
+Use a raw prompt file and set the expected prompt token count for the chosen
+model, including the runner's two-character prefix. Choose a prompt and
+output length that produce the same counts across both variants. Run from
+the repository root with the following environment variables set.
+
+```bash
+python3 recipes/scripts/l1-kernel-ablation.py \
+  --model "$BASE_TAG" --prompt "$PROMPT_FILE" \
+  --prompt-tokens "$PROMPT_TOKENS" --output-tokens 16 \
+  --output l1-kernel-ablation.jsonl
+```
+
+Add `--alternate "$ALT_TAG"` for cell D. Use another quantization of the same
+source checkpoint and record that checkpoint and the Ollama server settings
+alongside the run. The runner checks for distinct digests and quantization
+levels. Cell D is `deferred` when omitted. Cells B and C are `unavailable`
+through this runner because it uses the server's Flash Attention and CUDA
+graph configuration for all requests.
+
+Each invocation loads and warms the model with an `A` prefix, then measures
+the same request with a `B` prefix before unloading it. Warmup is excluded.
+The runner alternates the A/D order across at least three invocations. It
+records raw engine durations in nanoseconds and requires a 10% median decode
+time reduction for cell D to pass. A completed comparison with `no-go` still
+writes its evidence and exits successfully. Check the last D row for the
+decision. Invalid counts or failed preflight checks exit nonzero.
+
+The runner atomically publishes `results/l1-kernel-ablation.jsonl` and rejects
+an existing destination. Use a new basename for a repeat. See the
+[Ollama generate API](https://docs.ollama.com/api/generate) for the timing fields.
+
+CPU-only CLI regressions use fake GPU and Ollama responses and run in CPU CI:
+
+```bash
+python3 recipes/scripts/test_l1_kernel_ablation.py
+```

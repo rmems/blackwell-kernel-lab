@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Run the supported cells of the local Ollama L1 ablation."""
+
+import argparse
+import hashlib
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import statistics
+import subprocess
+import sys
+import tempfile
+
+
+def api(port, path, payload=None):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+    try:
+        body = json.dumps(payload) if payload is not None else None
+        connection.request("POST" if body else "GET", "/api/" + path, body,
+                           {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Ollama {path}: HTTP {response.status}")
+        return json.load(response)
+    finally:
+        connection.close()
+
+
+def headroom():
+    output = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
+        text=True, timeout=10,
+    )
+    lines = output.strip().splitlines()
+    if len(lines) != 1:
+        raise ValueError(f"requires exactly one GPU; found {len(lines)}")
+    gpu, capability, free = (field.strip() for field in lines[0].split(","))
+    if capability != "12.0" or int(free) < 2048:
+        raise ValueError("requires one sm_120 GPU with at least 2048 MiB free")
+    return gpu, int(free)
+
+
+def residency(port, digest):
+    models = api(port, "ps")["models"]
+    if len(models) != 1:
+        raise ValueError("the selected model must be the only loaded model")
+    model = models[0]
+    if model["digest"] != digest or model["size"] <= 0 or model["size_vram"] != model["size"]:
+        raise ValueError("the pinned local model must be fully GPU resident")
+
+
+def response_timings(response):
+    timings = {key: response[key] for key in ("prompt_eval_duration", "eval_duration", "load_duration")}
+    # JSON booleans are not timing evidence, despite bool being an int subclass.
+    if any(not isinstance(value, int) or isinstance(value, bool) or value < 0
+           for value in timings.values()) or not timings["eval_duration"]:
+        raise ValueError("invalid Ollama timing evidence")
+    return timings
+
+
+def generate(args, model, digest, prompt):
+    gpu, before = headroom()
+    response = api(args.port, "generate", {
+        "model": model, "prompt": prompt, "raw": True, "stream": False, "keep_alive": "2m",
+        "options": {"num_ctx": args.context, "num_predict": args.output_tokens, "temperature": 0, "seed": 8},
+    })
+    if not (response["done"] is True and response["prompt_eval_count"] == args.prompt_tokens
+            and response["eval_count"] == args.output_tokens):
+        raise ValueError("unexpected prompt or generated token count")
+    residency(args.port, digest)
+    after_gpu, after = headroom()
+    if after_gpu != gpu:
+        raise ValueError("GPU identity changed during measurement")
+    return dict(response_timings(response), gpu_uuid=gpu, free_mib_before=before, free_mib_after=after,
+                prompt_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"])
+
+
+def measure(args, cell, model, digest, prompt, run):
+    headroom()
+    if api(args.port, "ps")["models"]:
+        raise ValueError("use a dedicated idle Ollama server")
+    try:
+        generate(args, model, digest, "A\n" + prompt)
+        sample = generate(args, model, digest, "B\n" + prompt)
+    finally:
+        api(args.port, "generate", {"model": model, "keep_alive": 0, "stream": False})
+    return dict(sample, cell=cell, run=run, outcome="measured", model=model, digest=digest)
+
+
+def publish(path, rows):
+    path.parent.mkdir(exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        pending = Path(handle.name)
+    try:
+        with pending.open("w", encoding="utf-8") as handle:
+            for row in rows:
+                handle.write(json.dumps(row, allow_nan=False) + "\n")
+        os.link(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def select_models(args):
+    tags = {model["name"]: model for model in api(args.port, "tags")["models"]}
+    chosen = [("A", args.model)]
+    if args.alternate:
+        chosen.append(("D", args.alternate))
+    for _, model in chosen:
+        if model not in tags or not re.fullmatch(r"[0-9a-f]{64}", tags[model]["digest"]):
+            raise ValueError(f"valid local model tag required: {model}")
+    if args.alternate:
+        validate_alternate(tags[args.model], tags[args.alternate])
+    return chosen, tags
+
+
+def validate_alternate(base, alt):
+    if base["digest"] == alt["digest"] or base["details"]["quantization_level"] == alt["details"]["quantization_level"]:
+        raise ValueError("alternate must have a different digest and quantization level")
+
+
+def unavailable_cells(alternate):
+    rows = [{"cell": cell, "outcome": "unavailable", "reason": f"{lever} follows server configuration"}
+            for cell, lever in (("B", "Flash Attention"), ("C", "CUDA graphs"))]
+    if not alternate:
+        rows.append({"cell": "D", "outcome": "deferred", "reason": "no alternate quantization supplied"})
+    return rows
+
+
+def comparison(rows):
+    by_cell = {cell: [row["eval_duration"] for row in rows if row.get("run") and row["cell"] == cell]
+               for cell in ("A", "D")}
+    reduction = 1 - statistics.median(by_cell["D"]) / statistics.median(by_cell["A"])
+    return {"cell": "D", "outcome": "pass" if reduction >= 0.10 else "no-go",
+            "median_decode_reduction": reduction}
+
+
+def run(args):
+    path = Path("results") / args.output
+    if path.exists():
+        raise ValueError(f"{path} already exists")
+    prompt = args.prompt.read_text(encoding="utf-8")
+    if not prompt.strip():
+        raise ValueError("prompt must contain text")
+    chosen, tags = select_models(args)
+    rows = unavailable_cells(args.alternate)
+    version = api(args.port, "version")["version"]
+    for index in range(1, args.runs + 1):
+        order = chosen if index % 2 else reversed(chosen)
+        for cell, model in order:
+            tag = tags[model]
+            sample = measure(args, cell, model, tag["digest"], prompt, index)
+            rows.append(dict(sample, engine_version=version, context=args.context,
+                             quantization=tag["details"]["quantization_level"],
+                             prompt_sha256=hashlib.sha256(("B\n" + prompt).encode()).hexdigest()))
+    if args.alternate:
+        rows.append(comparison(rows))
+    publish(path, rows)
+    print(path)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--alternate")
+    parser.add_argument("--prompt", type=Path, required=True)
+    parser.add_argument("--prompt-tokens", type=int, required=True)
+    parser.add_argument("--output-tokens", type=int, default=16)
+    parser.add_argument("--context", type=int, default=2048)
+    parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument("--port", type=int, default=11434)
+    parser.add_argument("--output", default="l1-kernel-ablation.jsonl")
+    args = parser.parse_args()
+    if args.runs < 3 or min(args.prompt_tokens, args.output_tokens) < 1:
+        parser.error("at least three runs and positive token counts are required")
+    if args.prompt_tokens + args.output_tokens > args.context or not 1 <= args.port <= 65535:
+        parser.error("token counts must fit the context and port must be in 1–65535")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl", args.output):
+        parser.error("output must be a JSONL basename")
+    try:
+        run(args)
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.SubprocessError) as error:
+        print(f"L1 ablation: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

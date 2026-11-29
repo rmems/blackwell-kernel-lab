@@ -120,6 +120,9 @@ jobs:
         run: |
           python3 tools/check_f0_bundle.py
 
+      - name: L1 ablation runner (CPU fakes)
+        run: python3 recipes/scripts/test_l1_kernel_ablation.py
+
       - name: GPU CI policy + sanitizer runner (CPU)
         # RM-1351: workflow trigger/trust/headroom contract, and the
         # compute-sanitizer wrapper's pass/fail behaviour with fake tools.
