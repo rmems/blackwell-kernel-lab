@@ -61,3 +61,9 @@ decision. Invalid counts or failed preflight checks exit nonzero.
 The runner atomically publishes `results/l1-kernel-ablation.jsonl` and rejects
 an existing destination. Use a new basename for a repeat. See the
 [Ollama generate API](https://docs.ollama.com/api/generate) for the timing fields.
+
+CPU-only CLI regressions use fake GPU and Ollama responses and run in CPU CI:
+
+```bash
+python3 recipes/scripts/test_l1_kernel_ablation.py
+```

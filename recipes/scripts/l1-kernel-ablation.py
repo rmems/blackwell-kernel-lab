@@ -33,7 +33,10 @@ def headroom():
         ["nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
         text=True, timeout=10,
     )
-    gpu, capability, free = (field.strip() for field in output.strip().split(","))
+    lines = output.strip().splitlines()
+    if len(lines) != 1:
+        raise ValueError(f"requires exactly one GPU; found {len(lines)}")
+    gpu, capability, free = (field.strip() for field in lines[0].split(","))
     if capability != "12.0" or int(free) < 2048:
         raise ValueError("requires one sm_120 GPU with at least 2048 MiB free")
     return gpu, int(free)
