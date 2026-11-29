@@ -19,7 +19,7 @@ bundle is CPU-only and does not occupy the card.
 |---|---|---|
 | `agoge_marker` JSONL | agoge-forger | for tokens/s, examples/s, step-time, phase |
 | `bkl_gpu_sample` JSONL | this repo (#53) | for VRAM, power, util, temperature, energy |
-| optional compact profile JSONL | this repo (#54) | kernel/runtime fields on `profile_window_ref` |
+| optional compact profile JSONL, or Agoge `profile-window.json` | this repo (#54) / agoge-forger | kernel/runtime fields for one window |
 | optional train-fit reference JSON | this repo (#44) | comparison only; never overwrites the table |
 
 BKL **must not** infer `phase`, `global_step`, tokens/s, or step-time from GPU
@@ -54,10 +54,10 @@ summed). Extrema and means use **ok samples only**.
 
 | Metric | Rule |
 |---|---|
-| tokens/s | `(tokens_last − tokens_first) / ((t_last − t_first)/1e9)` on Agoge markers sorted by `monotonic_ns`. Requires both counters, `tokens_last ≥ tokens_first`, and `Δt > 0`. |
+| tokens/s | `(tokens_last − tokens_first) / ((t_last − t_first)/1e9)` between the first and last Agoge markers that carry the counter, sorted by `monotonic_ns`. Lifecycle markers may hold null. Requires two such markers, `tokens_last ≥ tokens_first`, and `Δt > 0`. |
 | examples/s | Same with `examples_accepted`. |
 | Agoge-reported `throughput_tokens_per_s` | Copied from the last marker if present. **Not** the derived tokens/s. |
-| step-time | Per optimizer step: `(Δmonotonic_ns / 1e9) / (global_step_{i+1} − global_step_i)` for consecutive markers whose `global_step` **increases**. Report count, min, max, mean, sample variance, stdev. Variance/stdev are `null` when `n < 2`. |
+| step-time | Per optimizer step: `(Δmonotonic_ns / 1e9) / (global_step_{i+1} − global_step_i)` for consecutive step boundaries whose `global_step` **increases**. When the stream has `step_end` events, the boundaries are `train_start` and `step_end` only, because Agoge emits `step_begin(N+1)` right after `step_end(N)` and that gap is not a step. Otherwise every marker is a boundary. Report count, min, max, mean, sample variance, stdev. Variance/stdev are `null` when `n < 2`. |
 | peak VRAM used | `max(vram_used)` among ok samples |
 | min VRAM free | `min(vram_free)` among ok samples |
 | min headroom | `min(headroom)` among ok samples |
@@ -86,8 +86,10 @@ PUE number.
 | No cadence | If either sample lacks a positive cadence, treat the pair as unbounded and skip. |
 | Missing power | If either `power.status != ok`, skip the pair. Do not substitute `0 W`. A pair that is also longer than the allowed cadence is recorded as a long gap **and** a missing-power skip. |
 | Result | If no pair integrates, `approximate_joules` is `null` (missing ≠ `0 J`). |
-| J/step | `approximate_joules / n` where `n` is the **sum of positive `global_step` deltas** across marker intervals (not the count of intervals). Emitted only when the energy window matches the Agoge counter window: no long-gap or missing-power skips, every sample inside the marker range, and `integrated_span_s` equals marker `elapsed_s`. Otherwise `null` with `rates_omitted_reason: energy_window_mismatch`. |
-| J/token | Same alignment rule, then `approximate_joules / tokens_accepted_delta`. |
+| Whole-run energy | `approximate_joules` integrates every sample, including model load and teardown when the sampler brackets the trainer. It is never divided by a training counter. |
+| J/step | Energy inside the step-boundary window, divided by the **sum of positive `global_step` deltas** across those intervals (not the count of intervals). Samples outside the window are not charged to it. Emitted only when the window has no long-gap or missing-power skips and its first and last samples sit within one planned cadence of the window edges. Otherwise `null` with `rates_omitted_reason: energy_window_mismatch`. |
+| J/token | Same rule on the window between the first and last markers carrying `tokens_accepted`, divided by `tokens_accepted_delta`. |
+| Edge bias | Samples never land exactly on markers and edges are not interpolated, so a rate can read low by up to one cadence per edge. `step_energy_window` and `token_energy_window` report `window_s` next to `integrated_span_s`. Use a cadence well under the window length. |
 
 The JSON and the human report both set `energy_is_approximate: true` and
 repeat this caveat.
@@ -112,7 +114,21 @@ given, attaches the matching compact record (`runtime_ms`, `kernel_count`,
 top kernels, H2D/D2H, sync stalls). Kernel families are **not** guessed from
 utilization. Ordinary Agoge runs do not require a profiler.
 
+`--profile-windows` also accepts Agoge's `profile-window.json`
+(`agoge_profile_window`). The sampler leaves `profile_window_ref` null, so a
+sample with a null ref belongs to that window when its `monotonic_ns` is inside
+Agoge's `monotonic_ns_start` / `monotonic_ns_end` on the same host, GPU and
+run. An explicit ref must also match the window ID. Samples are not rewritten.
+`runtime_ms` measures window wall time. `cuda_event_time_ms` and
+`cuda_event_count` include transfers in Agoge's CUDA event aggregate.
+`actual_end_step` records where capture ended. Unavailable evidence stays null.
+
 ## Train-fit comparison (#44)
+
+For a partial capture beginning mid-step, the matching `step_begin` provides
+the start of the first completed step. In legacy streams, the step-energy
+window extends from the start of the first advancing interval to the end of
+the last one, including intervening microsteps.
 
 Issue [#44](https://github.com/rmems/blackwell-kernel-lab/issues/44)
 (RM-1053 / `docs/TRAIN_FIT_5080.md` when that page is on the default branch)

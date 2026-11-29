@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import check_f0_correlation as f0corr
+from f0_agoge_window import INTERVAL_NOTE, compact_agoge_window, is_agoge_window, sample_in_window
 from f0_efficiency_numbers import (
     TRAIN_FIT_SOT,
     VRAM_AGREE_MIB,
@@ -27,10 +28,17 @@ def _reject_nonfinite_json(token: str) -> None:
     raise SummaryError(f"non-finite JSON number {token!r} is not allowed")
 
 
-def load_optional_jsonl(path: Path | None) -> list[dict[str, Any]]:
+def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
+    """Compact #54 JSONL, or the single indented object Agoge writes."""
     if path is None:
         return []
-    return f0corr.load_jsonl(path)
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite_json)
+    except json.JSONDecodeError:
+        return f0corr.load_jsonl(path)
+    if not isinstance(obj, dict):
+        raise SummaryError(f"{path}: expected a JSON object or JSONL")
+    return [obj]
 
 
 def load_optional_json(path: Path | None) -> dict[str, Any] | None:
@@ -69,6 +77,8 @@ def partition_physical_samples(
 
 
 def compact_profile_record(row: dict[str, Any]) -> dict[str, Any]:
+    if is_agoge_window(row):
+        return compact_agoge_window(row)
     ref = row.get("profile_window_ref")
     f0corr.require_nonempty_str(ref, "profile_window_ref must be a non-empty string")
     return {
@@ -103,12 +113,20 @@ def window_span_s(samples: list[dict[str, Any]]) -> float | None:
     return elapsed_s(ordered[0], ordered[-1])
 
 
-def samples_by_profile_ref(samples: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+def samples_by_profile_ref(
+    samples: list[dict[str, Any]], compact: dict[str, dict[str, Any]]
+) -> dict[str, list[dict[str, Any]]]:
     by_ref: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for sample in samples:
         ref = sample.get("profile_window_ref")
         if isinstance(ref, str) and ref:
-            by_ref[ref].append(sample)
+            record = compact.get(ref, {})
+            if not is_agoge_window(record) or sample_in_window(record, sample):
+                by_ref[ref].append(sample)
+            continue
+        for window_ref, record in compact.items():
+            if sample_in_window(record, sample):
+                by_ref[window_ref].append(sample)
     return dict(by_ref)
 
 
@@ -123,6 +141,15 @@ def joined_phases_for_window(
         if id(sample) in phase_by_sample
     }
     return sorted(phases)
+
+
+def window_note(extra: dict[str, Any] | None) -> str:
+    if extra is not None and extra.get("note") == INTERVAL_NOTE:
+        return INTERVAL_NOTE
+    return (
+        "Window identity comes from bkl_gpu_sample.profile_window_ref. "
+        "Kernel/runtime fields come from optional #54 compact summaries."
+    )
 
 
 def sampled_profile_window(
@@ -142,10 +169,7 @@ def sampled_profile_window(
         "power_ok_count": power_counts["ok"],
         "power_missing_count": missing_total(power_counts),
         "compact_summary": extra,
-        "note": (
-            "Window identity comes from bkl_gpu_sample.profile_window_ref. "
-            "Kernel/runtime fields come from optional #54 compact summaries."
-        ),
+        "note": window_note(extra),
     }
 
 
@@ -171,8 +195,8 @@ def profile_window_summaries(
     compact_rows: list[dict[str, Any]],
     run_id: str,
 ) -> list[dict[str, Any]]:
-    by_ref = samples_by_profile_ref(samples)
     compact = index_profile_windows(compact_rows, run_id)
+    by_ref = samples_by_profile_ref(samples, compact)
     summaries = [sampled_profile_window(ref, by_ref[ref], pairs, compact) for ref in sorted(by_ref)]
     summaries.extend(orphan_profile_window(ref, compact[ref]) for ref in sorted(compact) if ref not in by_ref)
     return summaries
