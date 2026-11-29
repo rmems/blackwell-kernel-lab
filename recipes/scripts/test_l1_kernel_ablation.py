@@ -21,6 +21,7 @@ class FakeOllama:
         self.loaded = None
         self.generated = []
         self.output_tokens = output_tokens
+        self.response_overrides = {}
         self.tags = [
             {"name": name, "digest": digit * 64,
              "details": {"quantization_level": quant}}
@@ -47,6 +48,7 @@ class FakeOllama:
                 "prompt_eval_duration": 100, "load_duration": 50,
                 "eval_duration": 1000 if payload["model"] == "base" else 800,
             }
+            self.response.update(self.response_overrides)
         else:
             raise AssertionError(f"unexpected fake request: {method} {path}")
 
@@ -60,8 +62,9 @@ class FakeOllama:
 
 
 class AblationCliTests(unittest.TestCase):
-    def run_cli(self, gpu_output=GPU, alternate=False, output_tokens=16):
-        fake = FakeOllama(output_tokens)
+    def run_cli(self, gpu_output=GPU, alternate=False, output_tokens=16, fake=None):
+        if fake is None:
+            fake = FakeOllama(output_tokens)
         stdout, stderr = StringIO(), StringIO()
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             Path("prompt.txt").write_text("CPU fixture", encoding="utf-8")
@@ -77,7 +80,12 @@ class AblationCliTests(unittest.TestCase):
                     runpy.run_path(str(SCRIPT), run_name="__main__")
             path = Path("results/test.jsonl")
             rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-            self.assertTrue(smi.called)
+            for call in smi.call_args_list:
+                self.assertEqual(call.args[0], [
+                    "nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free",
+                    "--format=csv,noheader,nounits",
+                ])
+                self.assertFalse(call.kwargs.get("shell", False))
         return exit_result.exception.code, stdout.getvalue(), stderr.getvalue(), rows, fake
 
     def test_one_gpu_publishes_baseline_and_deferred_quantization(self):
@@ -131,6 +139,41 @@ class AblationCliTests(unittest.TestCase):
         self.assertIn("unexpected prompt or generated token count", stderr)
         self.assertEqual(rows, [])
         self.assertIsNone(fake.loaded)
+
+    def test_timing_evidence_rejects_boolean_and_invalid_numbers(self):
+        for value in (True, False, -1, 0, 1.5, "1000", None):
+            with self.subTest(value=value):
+                fake = FakeOllama()
+                fake.response_overrides["eval_duration"] = value
+                code, _, stderr, rows, fake = self.run_cli(fake=fake)
+                self.assertEqual(code, 1)
+                self.assertIn("invalid Ollama timing evidence", stderr)
+                self.assertEqual(rows, [])
+                self.assertIsNone(fake.loaded)
+
+    def test_alternate_without_improvement_publishes_no_go(self):
+        fake = FakeOllama()
+        fake.response_overrides["eval_duration"] = 1000
+        code, _, stderr, rows, _ = self.run_cli(alternate=True, fake=fake)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual(rows[-1]["outcome"], "no-go")
+        self.assertEqual(rows[-1]["median_decode_reduction"], 0)
+
+    def test_invalid_model_selection_prevents_generation(self):
+        for field in ("digest", "quantization_level", "missing"):
+            with self.subTest(field=field):
+                fake = FakeOllama()
+                if field == "digest":
+                    fake.tags[1]["digest"] = fake.tags[0]["digest"]
+                elif field == "quantization_level":
+                    fake.tags[1]["details"] = fake.tags[0]["details"]
+                else:
+                    fake.tags.pop()
+                code, _, stderr, rows, fake = self.run_cli(alternate=True, fake=fake)
+                self.assertEqual(code, 1)
+                self.assertIn("L1 ablation:", stderr)
+                self.assertEqual(rows, [])
+                self.assertEqual(fake.generated, [])
 
 
 if __name__ == "__main__":

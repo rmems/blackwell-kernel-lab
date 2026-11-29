@@ -51,6 +51,14 @@ def residency(port, digest):
         raise ValueError("the pinned local model must be fully GPU resident")
 
 
+def response_timings(response):
+    timings = {key: response[key] for key in ("prompt_eval_duration", "eval_duration", "load_duration")}
+    # JSON booleans are not timing evidence, despite bool being an int subclass.
+    if any(type(value) is not int or value < 0 for value in timings.values()) or not timings["eval_duration"]:
+        raise ValueError("invalid Ollama timing evidence")
+    return timings
+
+
 def generate(args, model, digest, prompt):
     gpu, before = headroom()
     response = api(args.port, "generate", {
@@ -64,10 +72,7 @@ def generate(args, model, digest, prompt):
     after_gpu, after = headroom()
     if after_gpu != gpu:
         raise ValueError("GPU identity changed during measurement")
-    timings = {key: response[key] for key in ("prompt_eval_duration", "eval_duration", "load_duration")}
-    if any(type(value) is not int or value < 0 for value in timings.values()) or not timings["eval_duration"]:
-        raise ValueError("invalid Ollama timing evidence")
-    return dict(timings, gpu_uuid=gpu, free_mib_before=before, free_mib_after=after,
+    return dict(response_timings(response), gpu_uuid=gpu, free_mib_before=before, free_mib_after=after,
                 prompt_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"])
 
 
@@ -96,6 +101,40 @@ def publish(path, rows):
         pending.unlink(missing_ok=True)
 
 
+def select_models(args):
+    tags = {model["name"]: model for model in api(args.port, "tags")["models"]}
+    chosen = [("A", args.model)]
+    if args.alternate:
+        chosen.append(("D", args.alternate))
+    for _, model in chosen:
+        if model not in tags or not re.fullmatch(r"[0-9a-f]{64}", tags[model]["digest"]):
+            raise ValueError(f"valid local model tag required: {model}")
+    if args.alternate:
+        validate_alternate(tags[args.model], tags[args.alternate])
+    return chosen, tags
+
+
+def validate_alternate(base, alt):
+    if base["digest"] == alt["digest"] or base["details"]["quantization_level"] == alt["details"]["quantization_level"]:
+        raise ValueError("alternate must have a different digest and quantization level")
+
+
+def unavailable_cells(alternate):
+    rows = [{"cell": cell, "outcome": "unavailable", "reason": f"{lever} follows server configuration"}
+            for cell, lever in (("B", "Flash Attention"), ("C", "CUDA graphs"))]
+    if not alternate:
+        rows.append({"cell": "D", "outcome": "deferred", "reason": "no alternate quantization supplied"})
+    return rows
+
+
+def comparison(rows):
+    by_cell = {cell: [row["eval_duration"] for row in rows if row.get("run") and row["cell"] == cell]
+               for cell in ("A", "D")}
+    reduction = 1 - statistics.median(by_cell["D"]) / statistics.median(by_cell["A"])
+    return {"cell": "D", "outcome": "pass" if reduction >= 0.10 else "no-go",
+            "median_decode_reduction": reduction}
+
+
 def run(args):
     path = Path("results") / args.output
     if path.exists():
@@ -103,21 +142,8 @@ def run(args):
     prompt = args.prompt.read_text(encoding="utf-8")
     if not prompt.strip():
         raise ValueError("prompt must contain text")
-    tags = {model["name"]: model for model in api(args.port, "tags")["models"]}
-    chosen = [("A", args.model)]
-    rows = [{"cell": cell, "outcome": "unavailable", "reason": f"{lever} follows server configuration"}
-            for cell, lever in (("B", "Flash Attention"), ("C", "CUDA graphs"))]
-    if args.alternate:
-        chosen.append(("D", args.alternate))
-    else:
-        rows.append({"cell": "D", "outcome": "deferred", "reason": "no alternate quantization supplied"})
-    for _, model in chosen:
-        if model not in tags or not re.fullmatch(r"[0-9a-f]{64}", tags[model]["digest"]):
-            raise ValueError(f"valid local model tag required: {model}")
-    if args.alternate:
-        base, alt = (tags[name] for _, name in chosen)
-        if base["digest"] == alt["digest"] or base["details"]["quantization_level"] == alt["details"]["quantization_level"]:
-            raise ValueError("alternate must have a different digest and quantization level")
+    chosen, tags = select_models(args)
+    rows = unavailable_cells(args.alternate)
     version = api(args.port, "version")["version"]
     for index in range(1, args.runs + 1):
         order = chosen if index % 2 else reversed(chosen)
@@ -128,11 +154,7 @@ def run(args):
                              quantization=tag["details"]["quantization_level"],
                              prompt_sha256=hashlib.sha256(("B\n" + prompt).encode()).hexdigest()))
     if args.alternate:
-        by_cell = {cell: [row["eval_duration"] for row in rows if row.get("run") and row["cell"] == cell]
-                   for cell in ("A", "D")}
-        reduction = 1 - statistics.median(by_cell["D"]) / statistics.median(by_cell["A"])
-        rows.append({"cell": "D", "outcome": "pass" if reduction >= 0.10 else "no-go",
-                     "median_decode_reduction": reduction})
+        rows.append(comparison(rows))
     publish(path, rows)
     print(path)
 
