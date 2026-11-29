@@ -37,20 +37,24 @@ class FakeOllama:
         elif path == "/api/ps":
             self.response = {"models": [] if self.loaded is None else [
                 dict(self.loaded, size=1024, size_vram=1024)]}
-        elif path == "/api/generate" and payload.get("keep_alive") == 0:
-            self.loaded = None
-            self.response = {}
         elif path == "/api/generate":
-            self.loaded = next(tag for tag in self.tags if tag["name"] == payload["model"])
-            self.generated.append((payload["model"], payload["prompt"]))
-            self.response = {
-                "done": True, "prompt_eval_count": 8, "eval_count": self.output_tokens,
-                "prompt_eval_duration": 100, "load_duration": 50,
-                "eval_duration": 1000 if payload["model"] == "base" else 800,
-            }
-            self.response.update(self.response_overrides)
+            self.generate(payload)
         else:
             raise AssertionError(f"unexpected fake request: {method} {path}")
+
+    def generate(self, payload):
+        if payload.get("keep_alive") == 0:
+            self.loaded = None
+            self.response = {}
+            return
+        self.loaded = next(tag for tag in self.tags if tag["name"] == payload["model"])
+        self.generated.append((payload["model"], payload["prompt"]))
+        self.response = {
+            "done": True, "prompt_eval_count": 8, "eval_count": self.output_tokens,
+            "prompt_eval_duration": 100, "load_duration": 50,
+            "eval_duration": 1000 if payload["model"] == "base" else 800,
+        }
+        self.response.update(self.response_overrides)
 
     def getresponse(self):
         response = BytesIO(json.dumps(self.response).encode())

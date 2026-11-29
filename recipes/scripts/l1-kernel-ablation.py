@@ -54,7 +54,8 @@ def residency(port, digest):
 def response_timings(response):
     timings = {key: response[key] for key in ("prompt_eval_duration", "eval_duration", "load_duration")}
     # JSON booleans are not timing evidence, despite bool being an int subclass.
-    if any(type(value) is not int or value < 0 for value in timings.values()) or not timings["eval_duration"]:
+    if any(not isinstance(value, int) or isinstance(value, bool) or value < 0
+           for value in timings.values()) or not timings["eval_duration"]:
         raise ValueError("invalid Ollama timing evidence")
     return timings
 
