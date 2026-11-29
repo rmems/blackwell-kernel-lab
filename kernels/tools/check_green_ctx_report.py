@@ -277,6 +277,11 @@ def check_skipped(data: dict) -> None:
         data["decision"]["passed_all_three"] is None,
         "a skipped run must leave decision.passed_all_three null",
     )
+    # The producer emits a boolean false for skipped runs, not null.
+    require(
+        data["decision"]["follow_up_justified"] is False,
+        "a skipped run must set decision.follow_up_justified false",
+    )
 
 
 def check_report(data: dict) -> None:

@@ -7,6 +7,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -241,6 +243,42 @@ class GreenContextReportTests(unittest.TestCase):
                 report["summary"] = dict.fromkeys(report["summary"])
                 report["decision"].update(passed_all_three=None, follow_up_justified=False)
                 self.assert_accepted(report)
+
+    def test_skipped_follow_up_matches_producer_through_cli(self) -> None:
+        # Report defaults follow_up_justified to false and render_report
+        # always writes that boolean, even when passed_all_three is null.
+        for outcome in (
+            "compile_time_api_unavailable", "unsupported", "not_permitted",
+            "no_legal_split", "insufficient_vram_headroom",
+        ):
+            for value in (False, True, None, 0, "false", "missing"):
+                with self.subTest(outcome=outcome, follow_up=value):
+                    report = measured_report()
+                    report.update(
+                        outcome=outcome, measurement_skipped_reason="CPU fixture",
+                        invocations=[], host={"compute_capability": "12.0"},
+                    )
+                    report["summary"] = dict.fromkeys(report["summary"])
+                    report["decision"].update(
+                        passed_all_three=None, follow_up_justified=value,
+                    )
+                    if value == "missing":
+                        del report["decision"]["follow_up_justified"]
+                    with tempfile.TemporaryDirectory() as directory:
+                        path = Path(directory) / "report.json"
+                        path.write_text(json.dumps(report), encoding="utf-8")
+                        result = subprocess.run(
+                            [sys.executable, str(Path(__file__).with_name(
+                                "check_green_ctx_report.py")), str(path)],
+                            capture_output=True, text=True, check=False,
+                        )
+                    self.assertEqual(result.returncode, 0 if value is False else 1,
+                                     result.stdout + result.stderr)
+                    if value is False:
+                        self.assertIn(f"outcome={outcome} ok", result.stdout)
+                    else:
+                        self.assertIn("follow_up_justified", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":
