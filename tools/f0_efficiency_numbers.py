@@ -525,12 +525,6 @@ def integrate_board_power(samples: list[dict[str, Any]], max_gap_factor: float) 
     }
 
 
-def marker_window_ns(markers: list[dict[str, Any]]) -> tuple[int, int] | None:
-    if len(markers) < 2:
-        return None
-    return markers[0]["monotonic_ns"], markers[-1]["monotonic_ns"]
-
-
 def energy_has_complete_integral(energy: dict[str, Any]) -> bool:
     if energy.get("approximate_joules") is None:
         return False
@@ -597,7 +591,8 @@ def energy_rates(
     bounds = (advancing[0][0]["monotonic_ns"], advancing[-1][1]["monotonic_ns"]) if advancing else None
     step_window = window_energy(samples or [], bounds, factor)
     tokens = counter_span(ordered, "tokens_accepted")
-    token_window = window_energy(samples or [], marker_window_ns(list(tokens)) if tokens else None, factor)
+    token_bounds = (tokens[0]["monotonic_ns"], tokens[1]["monotonic_ns"]) if tokens else None
+    token_window = window_energy(samples or [], token_bounds, factor)
     aligned = step_window is not None and step_window["aligned"] and (token_window is None or token_window["aligned"])
     energy["approximate_joules_per_step"] = r6(aligned_quotient(step_window, step_count))
     energy["approximate_joules_per_token"] = r6(aligned_quotient(token_window, throughput.get("tokens_accepted_delta")))
