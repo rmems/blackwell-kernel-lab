@@ -244,8 +244,9 @@ class GreenContextReportTests(unittest.TestCase):
             with self.subTest(field=field):
                 host[field] = floor - 1
                 self.assert_rejected(report, "below the required headroom")
-                host[field] = float(floor)
-                self.assert_rejected(report, "integer byte count")
+                for invalid in (float(floor), True, None):
+                    host[field] = invalid
+                    self.assert_rejected(report, "integer byte count")
                 host[field] = floor
 
     def test_report_cannot_lower_required_headroom(self) -> None:

@@ -70,15 +70,23 @@ def positive_median(value: object, label: str) -> float:
     return number
 
 
-def check_host_headroom(host: dict) -> None:
-    required = host["required_headroom_bytes"]
+def host_byte_count(host: dict, field: str) -> int:
+    value = host[field]
     require(
-        type(required) is int and required == REQUIRED_HEADROOM_BYTES,
+        isinstance(value, int) and not isinstance(value, bool),
+        f"host.{field} must be an integer byte count",
+    )
+    return value
+
+
+def check_host_headroom(host: dict) -> None:
+    required = host_byte_count(host, "required_headroom_bytes")
+    require(
+        required == REQUIRED_HEADROOM_BYTES,
         f"host.required_headroom_bytes must be {REQUIRED_HEADROOM_BYTES}",
     )
     for field in ("projected_free_after_bytes", "vram_min_observed_bytes"):
-        value = host[field]
-        require(type(value) is int, f"host.{field} must be an integer byte count")
+        value = host_byte_count(host, field)
         require(value >= required, f"host.{field} is below the required headroom")
 
 
