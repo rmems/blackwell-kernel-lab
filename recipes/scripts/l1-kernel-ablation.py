@@ -33,9 +33,10 @@ def headroom():
     executable = shutil.which("nvidia-smi")
     if not executable:
         raise FileNotFoundError("nvidia-smi is required for GPU preflight")
-    output = subprocess.check_output(  # nosec B603 — resolved executable, fixed arguments, no shell
-        [executable, "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
-        text=True, timeout=10,
+    # Pin the resolved binary separately so the entire argument list stays literal.
+    output = subprocess.check_output(  # nosec B603 B607 — fixed argv, resolved binary, no shell
+        ["nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
+        executable=executable, text=True, timeout=10,
     )
     lines = output.strip().splitlines()
     if len(lines) != 1:

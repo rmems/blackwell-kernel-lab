@@ -91,9 +91,10 @@ class AblationCliTests(unittest.TestCase):
                 self.assertEqual(call.args, ("nvidia-smi",))
             for call in smi.call_args_list:
                 self.assertEqual(call.args[0], [
-                    "/test/nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free",
+                    "nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free",
                     "--format=csv,noheader,nounits",
                 ])
+                self.assertEqual(call.kwargs["executable"], executable)
                 self.assertFalse(call.kwargs.get("shell", False))
         return exit_result.exception.code, stdout.getvalue(), stderr.getvalue(), rows, fake
 
