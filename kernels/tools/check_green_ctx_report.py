@@ -31,6 +31,7 @@ INVOCATIONS = 3
 REPORT_DECIMALS = 6
 REPORT_QUANTUM = Decimal(1).scaleb(-REPORT_DECIMALS)
 REQUIRED_IMPROVEMENT_PERCENT = 10.0
+REQUIRED_HEADROOM_BYTES = 2 * 1024**3  # kRequiredHeadroomBytes in green_ctx_bench.cu
 MODES = ("ordinary", "partitioned")
 
 OUTCOMES = {
@@ -70,17 +71,15 @@ def positive_median(value: object, label: str) -> float:
 
 
 def check_host_headroom(host: dict) -> None:
-    required = finite_number(host["required_headroom_bytes"], "host.required_headroom_bytes")
+    required = host["required_headroom_bytes"]
     require(
-        finite_number(host["projected_free_after_bytes"], "host.projected_free_after_bytes")
-        >= required,
-        "projected free VRAM is below the required headroom",
+        type(required) is int and required == REQUIRED_HEADROOM_BYTES,
+        f"host.required_headroom_bytes must be {REQUIRED_HEADROOM_BYTES}",
     )
-    require(
-        finite_number(host["vram_min_observed_bytes"], "host.vram_min_observed_bytes")
-        >= required,
-        "minimum observed free VRAM is below the required headroom",
-    )
+    for field in ("projected_free_after_bytes", "vram_min_observed_bytes"):
+        value = host[field]
+        require(type(value) is int, f"host.{field} must be an integer byte count")
+        require(value >= required, f"host.{field} is below the required headroom")
 
 
 def check_background_waves(capability: dict, workload: dict) -> None:

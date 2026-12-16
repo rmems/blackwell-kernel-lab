@@ -7,12 +7,11 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
-import subprocess
+import runpy
 import sys
 import tempfile
 import unittest
-
-from check_green_ctx_report import main as checker_main
+from unittest.mock import patch
 
 
 def invocation(ordinary: float, partitioned: float) -> dict:
@@ -72,9 +71,15 @@ class GreenContextReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "report.json"
             path.write_text(json.dumps(report), encoding="utf-8")
-            with redirect_stdout(stdout), redirect_stderr(stderr):
-                status = checker_main(["check_green_ctx_report.py", str(path)])
-        return status, stdout.getvalue(), stderr.getvalue()
+            script = Path(__file__).with_name("check_green_ctx_report.py")
+            with (
+                patch.object(sys, "argv", [str(script), str(path)]),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as result,
+            ):
+                runpy.run_path(str(script), run_name="__main__")
+        return result.exception.code, stdout.getvalue(), stderr.getvalue()
 
     def assert_accepted(self, report: dict) -> None:
         status, stdout, stderr = self.run_checker(report)
@@ -229,20 +234,30 @@ class GreenContextReportTests(unittest.TestCase):
                 target[field] = float("inf")
                 self.assert_rejected(report, f"{field} must be a finite number")
 
-    def test_existing_skipped_outcomes_pass(self) -> None:
-        for outcome in (
-            "compile_time_api_unavailable", "unsupported", "not_permitted",
-            "no_legal_split", "insufficient_vram_headroom",
-        ):
-            with self.subTest(outcome=outcome):
+    def test_measured_headroom_matches_producer_floor(self) -> None:
+        floor = 2_147_483_648
+        report = measured_report()
+        host = report["host"]
+        host.update(projected_free_after_bytes=floor, vram_min_observed_bytes=floor)
+        self.assert_accepted(report)
+        for field in ("projected_free_after_bytes", "vram_min_observed_bytes"):
+            with self.subTest(field=field):
+                host[field] = floor - 1
+                self.assert_rejected(report, "below the required headroom")
+                host[field] = float(floor)
+                self.assert_rejected(report, "integer byte count")
+                host[field] = floor
+
+    def test_report_cannot_lower_required_headroom(self) -> None:
+        for value in (0, 2_147_483_647, 2_147_483_648.0):
+            with self.subTest(value=value):
                 report = measured_report()
-                report.update(
-                    outcome=outcome, measurement_skipped_reason="CPU fixture",
-                    invocations=[], host={"compute_capability": "12.0"},
+                report["host"].update(
+                    required_headroom_bytes=value,
+                    projected_free_after_bytes=value,
+                    vram_min_observed_bytes=value,
                 )
-                report["summary"] = dict.fromkeys(report["summary"])
-                report["decision"].update(passed_all_three=None, follow_up_justified=False)
-                self.assert_accepted(report)
+                self.assert_rejected(report, "host.required_headroom_bytes")
 
     def test_skipped_follow_up_matches_producer_through_cli(self) -> None:
         # Report defaults follow_up_justified to false and render_report
@@ -264,21 +279,10 @@ class GreenContextReportTests(unittest.TestCase):
                     )
                     if value == "missing":
                         del report["decision"]["follow_up_justified"]
-                    with tempfile.TemporaryDirectory() as directory:
-                        path = Path(directory) / "report.json"
-                        path.write_text(json.dumps(report), encoding="utf-8")
-                        result = subprocess.run(
-                            [sys.executable, str(Path(__file__).with_name(
-                                "check_green_ctx_report.py")), str(path)],
-                            capture_output=True, text=True, check=False,
-                        )
-                    self.assertEqual(result.returncode, 0 if value is False else 1,
-                                     result.stdout + result.stderr)
                     if value is False:
-                        self.assertIn(f"outcome={outcome} ok", result.stdout)
+                        self.assert_accepted(report)
                     else:
-                        self.assertIn("follow_up_justified", result.stderr)
-                    self.assertNotIn("Traceback", result.stderr)
+                        self.assert_rejected(report, "follow_up_justified")
 
 
 if __name__ == "__main__":
