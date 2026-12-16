@@ -132,6 +132,7 @@ python3 tools/summarize_f0_efficiency.py \
 python3 tools/check_nvml_capability.py
 python3 tools/check_f0_gpu_sampler.py
 python3 tools/check_f0_bundle.py
+python3 kernels/tools/test_check_green_ctx_report.py
 python3 tools/check_gpu_ci_policy.py
 python3 tools/check_gpu_ci_gate.py
 bash kernels/tools/check_compute_sanitizer_runner.sh

@@ -114,6 +114,9 @@ jobs:
         run: |
           python3 tools/check_f0_gpu_sampler.py
 
+      - name: Green Context report checker (CPU)
+        run: python3 kernels/tools/test_check_green_ctx_report.py
+
       - name: F0 correlated bundle (CPU)
         # Issue #51 / RM-1228: bundle gates on the real Agoge event order and
         # GPU identity, with NVML fakes. Not a live run. No GPU.
