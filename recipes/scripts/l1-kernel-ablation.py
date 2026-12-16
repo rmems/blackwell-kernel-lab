@@ -8,8 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import statistics
-import subprocess
+import subprocess  # nosec B404 — only the fixed GPU probe below uses subprocess
 import sys
 import tempfile
 
@@ -29,8 +30,11 @@ def api(port, path, payload=None):
 
 
 def headroom():
-    output = subprocess.check_output(
-        ["nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
+    executable = shutil.which("nvidia-smi")
+    if not executable:
+        raise FileNotFoundError("nvidia-smi is required for GPU preflight")
+    output = subprocess.check_output(  # nosec B603 — resolved executable, fixed arguments, no shell
+        [executable, "--query-gpu=uuid,compute_cap,memory.free", "--format=csv,noheader,nounits"],
         text=True, timeout=10,
     )
     lines = output.strip().splitlines()
@@ -131,9 +135,14 @@ def unavailable_cells(alternate):
 def comparison(rows):
     by_cell = {cell: [row["eval_duration"] for row in rows if row.get("run") and row["cell"] == cell]
                for cell in ("A", "D")}
-    reduction = 1 - statistics.median(by_cell["D"]) / statistics.median(by_cell["A"])
-    return {"cell": "D", "outcome": "pass" if reduction >= 0.10 else "no-go",
-            "median_decode_reduction": reduction}
+    # Twice each median is integral even for an even number of nanosecond samples.
+    baseline, alternate = (
+        statistics.median_low(values) + statistics.median_high(values)
+        for values in (by_cell["A"], by_cell["D"])
+    )
+    saved = baseline - alternate
+    return {"cell": "D", "outcome": "pass" if 10 * saved >= baseline else "no-go",
+            "median_decode_reduction": saved / baseline}
 
 
 def run(args):
