@@ -242,7 +242,9 @@ def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
     expected = overhead["profiled_step_mean_s"] / overhead["unprofiled_step_mean_s"]
     if not math.isfinite(expected) or expected <= 0:
         return False, "recomputed profiler overhead ratio must be finite and positive"
-    if abs(ratio - expected) > expected * PROFILER_RATIO_REL_TOL:
+    tolerance = expected * PROFILER_RATIO_REL_TOL
+    # Compare in ratio space so subtracting near-equal values cannot reject a boundary.
+    if not expected - tolerance <= ratio <= expected + tolerance:
         return False, f"{detail} recomputed_ratio={expected} relative_tolerance={PROFILER_RATIO_REL_TOL:g}"
     return True, detail
 

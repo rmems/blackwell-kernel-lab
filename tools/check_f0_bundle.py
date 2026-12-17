@@ -370,6 +370,7 @@ def check_profiler_overhead_ratio(tmp: Path) -> None:
         }, "unprofiled_step_mean_s"),
         ("zero_baseline", {**complete, "unprofiled_step_mean_s": 0.0}, "unprofiled_step_mean_s"),
         ("inside_tolerance", {**complete, "ratio": 1.10000109}, None),
+        ("at_lower_tolerance", {**complete, "profiled_step_mean_s": 2.0, "ratio": 0.999999}, None),
         ("outside_tolerance", {**complete, "ratio": 1.10000111}, "recomputed_ratio=1.1"),
     )
     for name, overhead, failure_detail in cases:
