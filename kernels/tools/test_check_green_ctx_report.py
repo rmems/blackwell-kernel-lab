@@ -97,9 +97,9 @@ class GreenContextReportTests(unittest.TestCase):
 
     def test_identical_gpu_samples_cannot_support_forged_speedup(self) -> None:
         report = measured_report()
-        for result in report["invocations"]:
-            result.update(invocation(10, 8))
-            result["ordinary_gpu_latency_ms"] = result["partitioned_gpu_latency_ms"] = [9.3] * 7
+        result = invocation(10, 8)
+        result["ordinary_gpu_latency_ms"] = result["partitioned_gpu_latency_ms"] = [9.3] * 7
+        report["invocations"] = [result] * 3
         report["summary"].update(
             ordinary_median_ms=10, partitioned_median_ms=8, improvement_percent=20,
         )
@@ -219,20 +219,19 @@ class GreenContextReportTests(unittest.TestCase):
         self.assert_rejected(report, "invocation 1.ordinary_median_ms must be positive")
 
     def test_invalid_numeric_statistics_and_threshold_are_rejected(self) -> None:
-        for container, field in (
-            ("invocations", "partitioned_median_ms"),
-            ("invocations", "improvement_percent"),
-            ("summary", "ordinary_median_ms"),
-            ("summary", "improvement_percent"),
-            ("decision", "required_improvement_percent"),
+        report = measured_report()
+        for target, field in (
+            (report["invocations"][0], "partitioned_median_ms"),
+            (report["invocations"][0], "improvement_percent"),
+            (report["summary"], "ordinary_median_ms"),
+            (report["summary"], "improvement_percent"),
+            (report["decision"], "required_improvement_percent"),
         ):
-            with self.subTest(container=container, field=field):
-                report = measured_report()
-                target = report[container]
-                if container == "invocations":
-                    target = target[0]
+            with self.subTest(field=field):
+                original = target[field]
                 target[field] = float("inf")
                 self.assert_rejected(report, f"{field} must be a finite number")
+                target[field] = original
 
     def test_measured_headroom_matches_producer_floor(self) -> None:
         floor = 2_147_483_648
@@ -267,23 +266,22 @@ class GreenContextReportTests(unittest.TestCase):
             "compile_time_api_unavailable", "unsupported", "not_permitted",
             "no_legal_split", "insufficient_vram_headroom",
         ):
-            for value in (False, True, None, 0, "false", "missing"):
-                with self.subTest(outcome=outcome, follow_up=value):
-                    report = measured_report()
-                    report.update(
-                        outcome=outcome, measurement_skipped_reason="CPU fixture",
-                        invocations=[], host={"compute_capability": "12.0"},
-                    )
-                    report["summary"] = dict.fromkeys(report["summary"])
-                    report["decision"].update(
-                        passed_all_three=None, follow_up_justified=value,
-                    )
-                    if value == "missing":
-                        del report["decision"]["follow_up_justified"]
-                    if value is False:
-                        self.assert_accepted(report)
-                    else:
+            with self.subTest(outcome=outcome):
+                report = measured_report()
+                report.update(
+                    outcome=outcome, measurement_skipped_reason="CPU fixture",
+                    invocations=[], host={"compute_capability": "12.0"},
+                )
+                report["summary"] = dict.fromkeys(report["summary"])
+                decision = report["decision"]
+                decision.update(passed_all_three=None, follow_up_justified=False)
+                self.assert_accepted(report)
+                for value in (True, None, 0, "false"):
+                    with self.subTest(follow_up=value):
+                        decision["follow_up_justified"] = value
                         self.assert_rejected(report, "follow_up_justified")
+                del decision["follow_up_justified"]
+                self.assert_rejected(report, "follow_up_justified")
 
 
 if __name__ == "__main__":

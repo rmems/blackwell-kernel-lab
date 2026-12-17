@@ -176,9 +176,10 @@ def check_improvement(report: dict, ordinary: float, partitioned: float, label: 
         math.isfinite(recomputed),
         f"{label}.improvement_percent recomputes to a non-finite value",
     )
+    displayed = report_number(recomputed)
     require(
-        reported == report_number(recomputed),
-        f"{label}.improvement_percent is {reported}, recomputed {report_number(recomputed)}",
+        reported == displayed,
+        f"{label}.improvement_percent is {reported}, recomputed {displayed}",
     )
     # Gates use the unformatted improvement, not the displayed six-decimal value.
     return recomputed
@@ -229,16 +230,12 @@ def check_summary(summary: dict, medians: dict[str, list[float]]) -> None:
 
 def check_decision(decision: dict, recomputed_gates: list[bool]) -> None:
     passed_all_three = all(recomputed_gates)
-    require(
-        decision["passed_all_three"] is passed_all_three,
-        f"passed_all_three is {decision['passed_all_three']},"
-        f" recomputed {passed_all_three}",
-    )
-    require(
-        decision["follow_up_justified"] is passed_all_three,
-        f"follow_up_justified is {decision['follow_up_justified']},"
-        f" recomputed {passed_all_three}",
-    )
+    for field in ("passed_all_three", "follow_up_justified"):
+        reported = decision[field]
+        require(
+            reported is passed_all_three,
+            f"{field} is {reported}, recomputed {passed_all_three}",
+        )
 
 
 def check_measured(data: dict) -> None:
