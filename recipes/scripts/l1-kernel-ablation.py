@@ -113,16 +113,15 @@ def select_models(args):
     if args.alternate:
         chosen.append(("D", args.alternate))
     for _, model in chosen:
-        if model not in tags or not re.fullmatch(r"[0-9a-f]{64}", tags[model]["digest"]):
+        tag = tags.get(model, {})
+        if not re.fullmatch(r"[0-9a-f]{64}", tag.get("digest", "")):
             raise ValueError(f"valid local model tag required: {model}")
     if args.alternate:
-        validate_alternate(tags[args.model], tags[args.alternate])
+        base, alt = (tags[model] for _, model in chosen)
+        if (base["digest"] == alt["digest"]
+                or base["details"]["quantization_level"] == alt["details"]["quantization_level"]):
+            raise ValueError("alternate must have a different digest and quantization level")
     return chosen, tags
-
-
-def validate_alternate(base, alt):
-    if base["digest"] == alt["digest"] or base["details"]["quantization_level"] == alt["details"]["quantization_level"]:
-        raise ValueError("alternate must have a different digest and quantization level")
 
 
 def unavailable_cells(alternate):
@@ -134,8 +133,9 @@ def unavailable_cells(alternate):
 
 
 def comparison(rows):
-    by_cell = {cell: [row["eval_duration"] for row in rows if row.get("run") and row["cell"] == cell]
-               for cell in ("A", "D")}
+    by_cell = {"A": [], "D": []}
+    for row in rows:
+        by_cell[row["cell"]].append(row["eval_duration"])
     # Twice each median is integral even for an even number of nanosecond samples.
     baseline, alternate = (
         statistics.median_low(values) + statistics.median_high(values)
@@ -154,7 +154,7 @@ def run(args):
     if not prompt.strip():
         raise ValueError("prompt must contain text")
     chosen, tags = select_models(args)
-    rows = unavailable_cells(args.alternate)
+    rows = []
     version = api(args.port, "version")["version"]
     for index in range(1, args.runs + 1):
         order = chosen if index % 2 else reversed(chosen)
@@ -166,7 +166,7 @@ def run(args):
                              prompt_sha256=hashlib.sha256(("B\n" + prompt).encode()).hexdigest()))
     if args.alternate:
         rows.append(comparison(rows))
-    publish(path, rows)
+    publish(path, unavailable_cells(args.alternate) + rows)
     print(path)
 
 

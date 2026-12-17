@@ -17,10 +17,9 @@ GPU = "GPU-test, 12.0, 4096\n"
 
 
 class FakeOllama:
-    def __init__(self, output_tokens=16):
+    def __init__(self):
         self.loaded = None
         self.generated = []
-        self.output_tokens = output_tokens
         self.response_overrides = {}
         self.alternate_duration = 800
         self.tags = [
@@ -51,7 +50,7 @@ class FakeOllama:
         self.loaded = next(tag for tag in self.tags if tag["name"] == payload["model"])
         self.generated.append((payload["model"], payload["prompt"]))
         self.response = {
-            "done": True, "prompt_eval_count": 8, "eval_count": self.output_tokens,
+            "done": True, "prompt_eval_count": 8, "eval_count": 16,
             "prompt_eval_duration": 100, "load_duration": 50,
             "eval_duration": 1000 if payload["model"] == "base" else self.alternate_duration,
         }
@@ -67,10 +66,9 @@ class FakeOllama:
 
 
 class AblationCliTests(unittest.TestCase):
-    def run_cli(self, gpu_output=GPU, alternate=False, output_tokens=16, fake=None, runs=3,
+    def run_cli(self, gpu_output=GPU, alternate=False, fake=None, runs=3,
                 executable="/test/nvidia-smi"):
-        if fake is None:
-            fake = FakeOllama(output_tokens)
+        fake = fake or FakeOllama()
         stdout, stderr = StringIO(), StringIO()
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             Path("prompt.txt").write_text("CPU fixture", encoding="utf-8")
@@ -129,30 +127,22 @@ class AblationCliTests(unittest.TestCase):
                     self.assertEqual(rows[-1]["outcome"], expected)
                     self.assertEqual(rows[-1]["median_decode_reduction"], (1000 - duration) / 1000)
 
-    def test_missing_gpu_probe_rejected_before_generation(self):
-        code, _, stderr, rows, fake = self.run_cli(executable=None)
-        self.assertEqual(code, 1)
-        self.assertIn("nvidia-smi is required", stderr)
-        self.assertEqual(rows, [])
-        self.assertEqual(fake.generated, [])
-
-    def test_gpu_count_rejected_before_generation_or_publication(self):
-        for output, count in (("", 0), (" \n", 0),
-                              (GPU + "GPU-other, 12.0, 8192\n", 2)):
-            with self.subTest(count=count, output=output):
-                code, _, stderr, rows, fake = self.run_cli(output)
+    def test_gpu_preflight_rejects_before_generation_or_publication(self):
+        executable = "/test/nvidia-smi"
+        rejected = (
+            (GPU, None, "nvidia-smi is required"),
+            ("", executable, "requires exactly one GPU; found 0"),
+            (" \n", executable, "requires exactly one GPU; found 0"),
+            (GPU + "GPU-other, 12.0, 8192\n", executable, "requires exactly one GPU; found 2"),
+            ("GPU-test, 9.0, 8192\n", executable, "at least 2048 MiB free"),
+            ("GPU-test, 12.0, 2047\n", executable, "at least 2048 MiB free"),
+        )
+        for output, binary, diagnostic in rejected:
+            with self.subTest(output=output, executable=binary):
+                code, _, stderr, rows, fake = self.run_cli(output, executable=binary)
                 self.assertEqual(code, 1)
-                self.assertIn(f"requires exactly one GPU; found {count}", stderr)
+                self.assertIn(diagnostic, stderr)
                 self.assertNotIn("Traceback", stderr)
-                self.assertEqual(rows, [])
-                self.assertEqual(fake.generated, [])
-
-    def test_capability_and_headroom_guards_remain(self):
-        for output in ("GPU-test, 9.0, 8192\n", "GPU-test, 12.0, 2047\n"):
-            with self.subTest(output=output):
-                code, _, stderr, rows, fake = self.run_cli(output)
-                self.assertEqual(code, 1)
-                self.assertIn("requires one sm_120 GPU with at least 2048 MiB free", stderr)
                 self.assertEqual(rows, [])
                 self.assertEqual(fake.generated, [])
 
@@ -162,7 +152,9 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual(rows[-1]["free_mib_after"], 2048)
 
     def test_invalid_token_count_prevents_publication(self):
-        code, _, stderr, rows, fake = self.run_cli(output_tokens=15)
+        fake = FakeOllama()
+        fake.response_overrides["eval_count"] = 15
+        code, _, stderr, rows, fake = self.run_cli(fake=fake)
         self.assertEqual(code, 1)
         self.assertIn("unexpected prompt or generated token count", stderr)
         self.assertEqual(rows, [])
@@ -188,18 +180,19 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual(rows[-1]["median_decode_reduction"], 0)
 
     def test_invalid_model_selection_prevents_generation(self):
-        for field in ("digest", "quantization_level", "missing"):
-            with self.subTest(field=field):
-                fake = FakeOllama()
-                if field == "digest":
-                    fake.tags[1]["digest"] = fake.tags[0]["digest"]
-                elif field == "quantization_level":
-                    fake.tags[1]["details"] = fake.tags[0]["details"]
-                else:
-                    fake.tags.pop()
-                code, _, stderr, rows, fake = self.run_cli(alternate=True, fake=fake)
+        missing, same_digest, same_quantization = (FakeOllama() for _ in range(3))
+        missing.tags.pop()
+        same_digest.tags[1]["digest"] = same_digest.tags[0]["digest"]
+        same_quantization.tags[1]["details"] = same_quantization.tags[0]["details"]
+        for fake, diagnostic in (
+            (missing, "valid local model tag required"),
+            (same_digest, "different digest and quantization level"),
+            (same_quantization, "different digest and quantization level"),
+        ):
+            with self.subTest(tags=fake.tags):
+                code, _, stderr, rows, _ = self.run_cli(alternate=True, fake=fake)
                 self.assertEqual(code, 1)
-                self.assertIn("L1 ablation:", stderr)
+                self.assertIn(diagnostic, stderr)
                 self.assertEqual(rows, [])
                 self.assertEqual(fake.generated, [])
 
