@@ -112,6 +112,18 @@ def report_number(value: float) -> float:
     return float(f"{value:.{REPORT_DECIMALS}f}")
 
 
+def check_cuda_sample(timing: float, label: str) -> None:
+    require(timing == report_number(timing), f"{label} has excess precision")
+    # The closest binary32 value must lie inside the decimal rounding interval
+    # if any binary32 value can serialize to this sample.
+    message = f"{label} cannot be serialized by a CUDA float"
+    try:
+        closest = struct.unpack(">f", struct.pack(">f", timing))[0]
+    except OverflowError as error:
+        raise ReportError(message) from error
+    require(report_number(closest) == timing, message)
+
+
 def compatible_invocation_medians(sample_median: float) -> tuple[float, ...]:
     # With an odd sample count, one CUDA float is the input to the median.
     # A float exactly halfway between two decimal ticks may print down
@@ -152,7 +164,7 @@ def check_invocation_median(invocation: dict, mode: str, label: str) -> float:
         timing = finite_number(sample, sample_label)
         # A sub-resolution sample can serialize as zero; only medians must be > 0.
         require(timing >= 0, f"{sample_label} must not be negative, got {timing}")
-        require(timing == report_number(timing), f"{sample_label} has excess precision")
+        check_cuda_sample(timing, sample_label)
         timings.append(timing)
 
     # statistics.median uses the sorted middle, or averages the middle pair.

@@ -211,6 +211,18 @@ class GreenContextReportTests(unittest.TestCase):
                 report["invocations"][0]["ordinary_gpu_latency_ms"][0] = invalid
                 self.assert_rejected(report, "invocation 1.ordinary_gpu_latency_ms[0]")
 
+    def test_rejects_samples_no_cuda_float_can_serialize(self) -> None:
+        report = measured_report()
+        samples = report["invocations"][0]["ordinary_gpu_latency_ms"]
+        for invalid in (32.000002, 1e40):
+            with self.subTest(invalid=invalid):
+                samples[0] = invalid
+                self.assert_rejected(report, "ordinary_gpu_latency_ms[0] cannot be serialized")
+        for valid in (32.0, 32.000004):
+            with self.subTest(valid=valid):
+                samples[0] = valid
+                self.assert_accepted(report)
+
     def test_median_must_be_positive_but_single_sample_can_print_zero(self) -> None:
         report = measured_report()
         report["invocations"][0]["ordinary_gpu_latency_ms"][5] = 0
