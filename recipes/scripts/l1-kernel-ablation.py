@@ -106,22 +106,37 @@ def publish(path, rows):
         pending.unlink(missing_ok=True)
 
 
+def require_local_inference(port):
+    try:
+        disabled = api(port, "status")["cloud"]["disabled"]
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("cannot verify Ollama cloud status via /api/status") from error
+    if disabled is not True:
+        raise ValueError("Ollama cloud must be disabled before sending prompts (OLLAMA_NO_CLOUD=1)")
+
+
+def local_tag(tags, model):
+    tag = tags.get(model, {})
+    if not re.fullmatch(r"[0-9a-f]{64}", tag.get("digest", "")):
+        raise ValueError(f"valid local model tag required: {model}")
+    if tag.get("remote_host") or tag.get("remote_model"):
+        raise ValueError(f"cloud-backed model tag is not allowed: {model}")
+    return tag
+
+
 def select_models(args):
     tags = {model["name"]: model for model in api(args.port, "tags")["models"]}
     chosen = [("A", args.model)]
     if args.alternate:
         chosen.append(("D", args.alternate))
-    for _, model in chosen:
-        tag = tags.get(model, {})
-        if not re.fullmatch(r"[0-9a-f]{64}", tag.get("digest", "")):
-            raise ValueError(f"valid local model tag required: {model}")
+    selected = {model: local_tag(tags, model) for _, model in chosen}
     if args.alternate:
-        base = tags[args.model]
-        alt = tags[args.alternate]
+        base = selected[args.model]
+        alt = selected[args.alternate]
         if (base["digest"] == alt["digest"]
                 or base["details"]["quantization_level"] == alt["details"]["quantization_level"]):
             raise ValueError("alternate must have a different digest and quantization level")
-    return chosen, tags
+    return chosen, selected
 
 
 # These settings follow the dedicated server's configuration.
@@ -155,6 +170,7 @@ def run(args):
     prompt = args.prompt.read_text(encoding="utf-8")
     if not prompt.strip():
         raise ValueError("prompt must contain text")
+    require_local_inference(args.port)
     chosen, tags = select_models(args)
     rows = []
     version = api(args.port, "version")["version"]

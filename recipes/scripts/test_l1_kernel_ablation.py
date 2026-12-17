@@ -21,6 +21,8 @@ class FakeOllama:
     def __init__(self):
         self.loaded = None
         self.generated = []
+        self.requests = []
+        self.status = {"cloud": {"disabled": True}}
         self.response_overrides = {}
         self.alternate_duration = 800
         self.tags = [
@@ -30,12 +32,14 @@ class FakeOllama:
         ]
 
     def request(self, method, path, body, headers):
+        self.requests.append(path)
         if path == "/api/generate":
             self.generate(json.loads(body))
             return
         loaded = [dict(self.loaded, size=1024, size_vram=1024)] if self.loaded else []
         self.response = {
             "/api/tags": {"models": self.tags},
+            "/api/status": self.status,
             "/api/version": {"version": "CPU-test"},
             "/api/ps": {"models": loaded},
         }[path]
@@ -173,6 +177,32 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual(code, 0, stderr)
         self.assertEqual(rows[-1]["outcome"], "no-go")
         self.assertEqual(rows[-1]["median_decode_reduction"], 0)
+
+    def test_requires_confirmed_cloud_disabled_before_any_generation(self):
+        for status in ({}, {"cloud": None}, {"cloud": {"disabled": False}},
+                       {"cloud": {"disabled": "true"}}, {"cloud": {"disabled": 1}}):
+            with self.subTest(status=status):
+                fake = FakeOllama()
+                fake.status = status
+                code, _, stderr, rows, _ = self.run_cli(fake=fake)
+                self.assertEqual(code, 1)
+                self.assertIn("cloud", stderr)
+                self.assertEqual(rows, [])
+                self.assertEqual(fake.requests, ["/api/status"])
+
+    def test_cloud_backed_tags_rejected_before_any_generation(self):
+        for index, key, value in (
+            (0, "remote_host", "https://ollama.com"),
+            (1, "remote_model", "remote-name"),
+        ):
+            with self.subTest(index=index, field=key):
+                fake = FakeOllama()
+                fake.tags[index][key] = value
+                code, _, stderr, rows, _ = self.run_cli(alternate=bool(index), fake=fake)
+                self.assertEqual(code, 1)
+                self.assertIn("cloud-backed model tag", stderr)
+                self.assertEqual(rows, [])
+                self.assertEqual(fake.requests, ["/api/status", "/api/tags"])
 
     def test_invalid_model_selection_prevents_generation(self):
         missing, same_digest, same_quantization = (FakeOllama() for _ in range(3))

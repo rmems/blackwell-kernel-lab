@@ -26,8 +26,11 @@ sm_100**; do not assume MIG or datacenter-only features.
 ## Run with a local Ollama server
 
 Use a dedicated, idle Ollama server on loopback with the model tags already
-installed. Pause GPU CI and schedule the benchmark outside training. The
-runner checks for one sm_120 device and at least 2048 MiB free before and
+installed. Start the server with `OLLAMA_NO_CLOUD=1`. The runner requires
+`GET /api/status` to confirm that cloud access is disabled and rejects selected
+tags that advertise a remote host or model before any generation request.
+Pause GPU CI and schedule the benchmark outside training. The runner checks
+for one sm_120 device and at least 2048 MiB free before and
 after each generation request. It verifies the loaded digest and full GPU
 residency through Ollama's running-model endpoint.
 
