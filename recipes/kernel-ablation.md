@@ -33,7 +33,8 @@ in bytes. Set these variables in the server's environment before it starts.
 
 ```bash
 OLLAMA_NO_CLOUD=1 OLLAMA_GPU_OVERHEAD=2147483648 \
-  LLAMA_ARG_FIT=on LLAMA_ARG_FIT_TARGET=2048 ollama serve
+  LLAMA_ARG_FIT=on LLAMA_ARG_FIT_TARGET=2048 \
+  LLAMA_ARG_N_GPU_LAYERS=auto ollama serve
 ```
 
 The runner requires
