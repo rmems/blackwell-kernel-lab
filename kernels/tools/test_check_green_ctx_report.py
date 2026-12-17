@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+from itertools import product
 import json
 from pathlib import Path
 import runpy
@@ -239,13 +240,17 @@ class GreenContextReportTests(unittest.TestCase):
         host = report["host"]
         host.update(projected_free_after_bytes=floor, vram_min_observed_bytes=floor)
         self.assert_accepted(report)
-        for field in ("projected_free_after_bytes", "vram_min_observed_bytes"):
-            with self.subTest(field=field):
-                host[field] = floor - 1
-                self.assert_rejected(report, "below the required headroom")
-                for invalid in (float(floor), True, None):
-                    host[field] = invalid
-                    self.assert_rejected(report, "integer byte count")
+        invalid_counts = (
+            (floor - 1, "below the required headroom"),
+            (float(floor), "integer byte count"),
+            (True, "integer byte count"),
+            (None, "integer byte count"),
+        )
+        fields = ("projected_free_after_bytes", "vram_min_observed_bytes")
+        for field, (value, diagnostic) in product(fields, invalid_counts):
+            with self.subTest(field=field, value=value):
+                host[field] = value
+                self.assert_rejected(report, diagnostic)
                 host[field] = floor
 
     def test_report_cannot_lower_required_headroom(self) -> None:
