@@ -3,13 +3,14 @@
 
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
+from itertools import product
 import json
 from pathlib import Path
 import runpy
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 
 SCRIPT = Path(__file__).with_name("l1-kernel-ablation.py")
@@ -29,18 +30,15 @@ class FakeOllama:
         ]
 
     def request(self, method, path, body, headers):
-        payload = json.loads(body) if body else None
-        if path == "/api/tags":
-            self.response = {"models": self.tags}
-        elif path == "/api/version":
-            self.response = {"version": "CPU-test"}
-        elif path == "/api/ps":
-            self.response = {"models": [] if self.loaded is None else [
-                dict(self.loaded, size=1024, size_vram=1024)]}
-        elif path == "/api/generate":
-            self.generate(payload)
-        else:
-            raise AssertionError(f"unexpected fake request: {method} {path}")
+        if path == "/api/generate":
+            self.generate(json.loads(body))
+            return
+        loaded = [dict(self.loaded, size=1024, size_vram=1024)] if self.loaded else []
+        self.response = {
+            "/api/tags": {"models": self.tags},
+            "/api/version": {"version": "CPU-test"},
+            "/api/ps": {"models": loaded},
+        }[path]
 
     def generate(self, payload):
         if payload.get("keep_alive") == 0:
@@ -85,15 +83,12 @@ class AblationCliTests(unittest.TestCase):
                     runpy.run_path(str(SCRIPT), run_name="__main__")
             path = Path("results/test.jsonl")
             rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
-            for call in which.call_args_list:
-                self.assertEqual(call.args, ("nvidia-smi",))
-            for call in smi.call_args_list:
-                self.assertEqual(call.args[0], [
-                    "nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free",
-                    "--format=csv,noheader,nounits",
-                ])
-                self.assertEqual(call.kwargs["executable"], executable)
-                self.assertFalse(call.kwargs.get("shell", False))
+            self.assertEqual(which.call_args_list, [call("nvidia-smi")] * which.call_count)
+            probe = call([
+                "nvidia-smi", "--query-gpu=uuid,compute_cap,memory.free",
+                "--format=csv,noheader,nounits",
+            ], executable=executable, text=True, timeout=10)
+            self.assertEqual(smi.call_args_list, [probe] * smi.call_count)
         return exit_result.exception.code, stdout.getvalue(), stderr.getvalue(), rows, fake
 
     def test_one_gpu_publishes_baseline_and_deferred_quantization(self):
@@ -117,15 +112,15 @@ class AblationCliTests(unittest.TestCase):
         self.assertAlmostEqual(rows[-1]["median_decode_reduction"], 0.2)
 
     def test_ten_percent_gate_includes_exact_boundary(self):
-        for runs in (3, 4):
-            for duration, expected in ((899, "pass"), (900, "pass"), (901, "no-go")):
-                with self.subTest(runs=runs, duration=duration):
-                    fake = FakeOllama()
-                    fake.alternate_duration = duration
-                    code, _, stderr, rows, _ = self.run_cli(alternate=True, fake=fake, runs=runs)
-                    self.assertEqual(code, 0, stderr)
-                    self.assertEqual(rows[-1]["outcome"], expected)
-                    self.assertEqual(rows[-1]["median_decode_reduction"], (1000 - duration) / 1000)
+        outcomes = ((899, "pass"), (900, "pass"), (901, "no-go"))
+        for runs, (duration, expected) in product((3, 4), outcomes):
+            with self.subTest(runs=runs, duration=duration):
+                fake = FakeOllama()
+                fake.alternate_duration = duration
+                code, _, stderr, rows, _ = self.run_cli(alternate=True, fake=fake, runs=runs)
+                self.assertEqual(code, 0, stderr)
+                self.assertEqual(rows[-1]["outcome"], expected)
+                self.assertEqual(rows[-1]["median_decode_reduction"], (1000 - duration) / 1000)
 
     def test_gpu_preflight_rejects_before_generation_or_publication(self):
         executable = "/test/nvidia-smi"

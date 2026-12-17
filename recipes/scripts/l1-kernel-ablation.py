@@ -18,9 +18,8 @@ import tempfile
 def api(port, path, payload=None):
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
     try:
-        body = json.dumps(payload) if payload is not None else None
-        connection.request("POST" if body else "GET", "/api/" + path, body,
-                           {"Content-Type": "application/json"})
+        method, body = ("GET", None) if payload is None else ("POST", json.dumps(payload))
+        connection.request(method, "/api/" + path, body, {"Content-Type": "application/json"})
         response = connection.getresponse()
         if response.status != 200:
             raise ValueError(f"Ollama {path}: HTTP {response.status}")
@@ -71,8 +70,8 @@ def generate(args, model, digest, prompt):
         "model": model, "prompt": prompt, "raw": True, "stream": False, "keep_alive": "2m",
         "options": {"num_ctx": args.context, "num_predict": args.output_tokens, "temperature": 0, "seed": 8},
     })
-    if not (response["done"] is True and response["prompt_eval_count"] == args.prompt_tokens
-            and response["eval_count"] == args.output_tokens):
+    counts = (response["prompt_eval_count"], response["eval_count"])
+    if response["done"] is not True or counts != (args.prompt_tokens, args.output_tokens):
         raise ValueError("unexpected prompt or generated token count")
     residency(args.port, digest)
     after_gpu, after = headroom()
@@ -125,12 +124,14 @@ def select_models(args):
     return chosen, tags
 
 
-def unavailable_cells(alternate):
-    rows = [{"cell": cell, "outcome": "unavailable", "reason": f"{lever} follows server configuration"}
-            for cell, lever in (("B", "Flash Attention"), ("C", "CUDA graphs"))]
-    if not alternate:
-        rows.append({"cell": "D", "outcome": "deferred", "reason": "no alternate quantization supplied"})
-    return rows
+# These settings follow the dedicated server's configuration.
+UNAVAILABLE_CELLS = (
+    {"cell": "B", "outcome": "unavailable", "reason": "Flash Attention follows server configuration"},
+    {"cell": "C", "outcome": "unavailable", "reason": "CUDA graphs follows server configuration"},
+)
+DEFERRED_QUANTIZATION = {
+    "cell": "D", "outcome": "deferred", "reason": "no alternate quantization supplied",
+}
 
 
 def comparison(rows):
@@ -157,17 +158,20 @@ def run(args):
     chosen, tags = select_models(args)
     rows = []
     version = api(args.port, "version")["version"]
+    prompt_digest = hashlib.sha256(("B\n" + prompt).encode()).hexdigest()
     for index in range(1, args.runs + 1):
-        order = chosen if index % 2 else reversed(chosen)
-        for cell, model in order:
+        for cell, model in chosen:
             tag = tags[model]
             sample = measure(args, cell, model, tag["digest"], prompt, index)
             rows.append(dict(sample, engine_version=version, context=args.context,
                              quantization=tag["details"]["quantization_level"],
-                             prompt_sha256=hashlib.sha256(("B\n" + prompt).encode()).hexdigest()))
+                             prompt_sha256=prompt_digest))
+        chosen.reverse()
     if args.alternate:
-        rows.append(comparison(rows))
-    publish(path, unavailable_cells(args.alternate) + rows)
+        evidence = [*UNAVAILABLE_CELLS, *rows, comparison(rows)]
+    else:
+        evidence = [*UNAVAILABLE_CELLS, DEFERRED_QUANTIZATION, *rows]
+    publish(path, evidence)
     print(path)
 
 
