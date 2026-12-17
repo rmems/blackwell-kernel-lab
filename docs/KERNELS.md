@@ -55,7 +55,7 @@ Hard rule: **sm_120 ≠ sm_100**. No FA4/TMEM assumptions. No MIG.
 | Issue | Role | Status |
 |---|---|---|
 | #12 / RM-476 | Engine up — unlocks GPU kernels | Done |
-| #16 / RM-470 | L1 FA × graphs × quant ablations | Done (graphs = engine-default on llama.cpp 9190; D deferred) |
+| #16 / RM-470 | L1 FA × graphs × quant ablations | Historical measurements from 2026-08-12 (llama.cpp 9190, graphs at engine defaults, D deferred). See the [local Ollama recipe](../recipes/kernel-ablation.md) for current measurement coverage. |
 | #8 / RM-183 | L1 prefix / KV reuse | **Measured** (prefix-first: 21.70× prompt-eval median) |
 | #17 / RM-471 | L2 Green Context SM isolation | **Measured** (`bkl_green_ctx_bench`; 98.54% lower critical-kernel median) |
 | #20 / RM-486 | Forge ↔ kernel boundary contract | Done |
