@@ -26,7 +26,16 @@ sm_100**; do not assume MIG or datacenter-only features.
 ## Run with a local Ollama server
 
 Use a dedicated, idle Ollama server on loopback with the model tags already
-installed. Start the server with `OLLAMA_NO_CLOUD=1`. The runner requires
+installed. Set `OLLAMA_NO_CLOUD=1` and `OLLAMA_GPU_OVERHEAD=2147483648`
+in the Ollama server's environment before starting it. The overhead setting
+reserves 2 GiB in Ollama's GPU fit calculation before loading the model
+and its context.
+
+```bash
+OLLAMA_NO_CLOUD=1 OLLAMA_GPU_OVERHEAD=2147483648 ollama serve
+```
+
+The runner requires
 `GET /api/status` to confirm that cloud access is disabled and rejects selected
 tags that advertise a remote host or model before any generation request.
 Pause GPU CI and schedule the benchmark outside training. The runner checks
@@ -57,7 +66,8 @@ Each model sample starts with a warmup request using an `A` prefix, then
 measures the request with a `B` prefix. The runner waits for the model to
 unload before moving on. Within one CLI invocation, the A/D order alternates
 between measurement rounds, with three rounds by default. The runner uses a
-per-port lock to prevent concurrent ablation runs in the same user session.
+per-port lock under `~/.blackwell-kernel-lab` to prevent concurrent ablation
+runs by the same user even when they use different temporary directories.
 Use a dedicated server to keep other clients from interfering. The runner
 records raw engine durations in nanoseconds and requires a 10% median decode
 time reduction for cell D to pass. A completed comparison with `no-go` still

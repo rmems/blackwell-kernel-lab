@@ -206,7 +206,9 @@ def run(args):
 
 @contextmanager
 def server_lock(port):
-    lock_path = Path(tempfile.gettempdir()) / f"bkl-l1-ablation-{port}.lock"
+    lock_directory = Path.home() / ".blackwell-kernel-lab"
+    lock_directory.mkdir(mode=0o700, exist_ok=True)
+    lock_path = lock_directory / f"l1-ablation-{port}.lock"
     # Keep the file in place so every process locks the same file. The OS
     # releases the lock when the handle closes, including on process exit.
     with lock_path.open("a+b") as lock:

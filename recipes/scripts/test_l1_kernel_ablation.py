@@ -74,6 +74,10 @@ class FakeOllama:
 
 
 class AblationCliTests(unittest.TestCase):
+    def setUp(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(Path, "home", return_value=home))
+
     def run_cli(self, gpu_output=GPU, alternate=False, fake=None, runs=3,
                 executable="/test/nvidia-smi"):
         fake = fake or FakeOllama()
@@ -117,8 +121,9 @@ class AblationCliTests(unittest.TestCase):
 
     def test_second_invocation_cannot_use_the_same_server(self):
         lock = runpy.run_path(str(SCRIPT))["server_lock"]
-        with lock(11434):
-            code, _, stderr, rows, fake = self.run_cli()
+        with tempfile.TemporaryDirectory() as other_temp, lock(11434):
+            with patch("tempfile.gettempdir", return_value=other_temp):
+                code, _, stderr, rows, fake = self.run_cli()
         self.assertEqual(code, 1)
         self.assertIn("another ablation run is using Ollama port 11434", stderr)
         self.assertEqual(rows, [])
