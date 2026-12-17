@@ -74,12 +74,16 @@ def generate(args, model, digest, prompt):
     gpu, before = headroom()
     response = api(args.port, "generate", {
         "model": model, "prompt": prompt, "raw": True, "stream": False, "keep_alive": "2m",
-        "options": {"num_ctx": args.context, "num_predict": args.output_tokens, "temperature": 0, "seed": 8},
+        "truncate": False, "shift": False,
+        "options": {"num_ctx": args.context, "num_predict": args.output_tokens,
+                    "num_gpu": -1, "temperature": 0, "seed": 8},
     })
     counts = (response["prompt_eval_count"], response["eval_count"])
     if response["done"] is not True or counts != (args.prompt_tokens, args.output_tokens):
         raise ValueError("unexpected prompt or generated token count")
     context = residency(args.port, digest)
+    if sum(counts) > context:
+        raise ValueError("prompt and generated tokens exceed the effective context")
     after_gpu, after = headroom()
     if after_gpu != gpu:
         raise ValueError("GPU identity changed during measurement")

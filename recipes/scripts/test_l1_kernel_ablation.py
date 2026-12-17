@@ -23,6 +23,7 @@ class FakeOllama:
         self.unload_pending = False
         self.pending_polls = 0
         self.generated = []
+        self.generation_options = []
         self.requests = []
         self.status = {"cloud": {"disabled": True}}
         self.response_overrides = {}
@@ -59,6 +60,9 @@ class FakeOllama:
             return
         self.loaded = next(tag for tag in self.tags if tag["name"] == payload["model"])
         self.generated.append((payload["model"], payload["prompt"]))
+        self.generation_options.append(
+            (payload["options"].get("num_gpu"), payload.get("truncate"), payload.get("shift"))
+        )
         self.response = {
             "done": True, "prompt_eval_count": 8, "eval_count": 16,
             "prompt_eval_duration": 100, "load_duration": 50,
@@ -118,6 +122,7 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual([row["run"] for row in measured], [1, 2, 3])
         self.assertTrue(all(row["gpu_uuid"] == "GPU-test" for row in measured))
         self.assertEqual(len(fake.generated), 6)
+        self.assertEqual(fake.generation_options, [(-1, False, False)] * 6)
         self.assertEqual(fake.pending_polls, 3)
         self.assertIsNone(fake.loaded)
 
@@ -149,6 +154,15 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("matching effective contexts", stderr)
         self.assertEqual(rows, [])
+
+    def test_tokens_must_fit_the_effective_context(self):
+        fake = FakeOllama()
+        fake.contexts["base"] = 23
+        code, _, stderr, rows, _ = self.run_cli(fake=fake)
+        self.assertEqual(code, 1)
+        self.assertIn("tokens exceed the effective context", stderr)
+        self.assertEqual(rows, [])
+        self.assertIsNone(fake.loaded)
 
     def test_ten_percent_gate_includes_exact_boundary(self):
         outcomes = ((899, "pass"), (900, "pass"), (901, "no-go"))

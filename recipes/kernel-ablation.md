@@ -43,6 +43,8 @@ Pause GPU CI and schedule the benchmark outside training. The runner checks
 for one sm_120 device and at least 2048 MiB free before and
 after each generation request. It verifies the loaded digest and full GPU
 residency through Ollama's running-model endpoint.
+It requests automatic GPU-layer placement and disables prompt truncation and
+context shifting so a sample must fit entirely in the loaded context.
 
 Use a raw prompt file and set the expected prompt token count for the chosen
 model, including the runner's two-character prefix. Choose a prompt and
