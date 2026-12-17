@@ -117,7 +117,8 @@ def select_models(args):
         if not re.fullmatch(r"[0-9a-f]{64}", tag.get("digest", "")):
             raise ValueError(f"valid local model tag required: {model}")
     if args.alternate:
-        base, alt = (tags[model] for _, model in chosen)
+        base = tags[args.model]
+        alt = tags[args.alternate]
         if (base["digest"] == alt["digest"]
                 or base["details"]["quantization_level"] == alt["details"]["quantization_level"]):
             raise ValueError("alternate must have a different digest and quantization level")
