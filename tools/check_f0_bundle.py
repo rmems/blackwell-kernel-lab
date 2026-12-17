@@ -359,6 +359,33 @@ def no_profiler_baseline(_bundle: Path, run_dir: Path) -> None:
     edit_window(run_dir, overhead={"status": "unavailable", "reason": "one step", "ratio": None})
 
 
+def check_profiler_overhead_ratio(tmp: Path) -> None:
+    # The means give 1.1. One part per million at that ratio is 0.0000011.
+    complete = {"status": "ok", "profiled_step_mean_s": 2.2, "unprofiled_step_mean_s": 2.0, "ratio": 1.1}
+    cases = (
+        ("consistent", complete, None),
+        ("wrong_ratio", {**complete, "ratio": 1.12}, "recomputed_ratio=1.1"),
+        ("missing_baseline", {
+            "status": "ok", "profiled_step_mean_s": 2.2, "ratio": 1.1,
+        }, "unprofiled_step_mean_s"),
+        ("zero_baseline", {**complete, "unprofiled_step_mean_s": 0.0}, "unprofiled_step_mean_s"),
+        ("inside_tolerance", {**complete, "ratio": 1.10000109}, None),
+        ("at_lower_tolerance", {**complete, "profiled_step_mean_s": 2.0, "ratio": 0.999999}, None),
+        ("outside_tolerance", {**complete, "ratio": 1.10000111}, "recomputed_ratio=1.1"),
+    )
+    for name, overhead, failure_detail in cases:
+        root = tmp / name
+        root.mkdir()
+        bundle_dir, run_dir = prepared(root)
+        edit_window(run_dir, overhead=overhead)
+        code, output = assemble(bundle_dir, run_dir)
+        require(code == int(failure_detail is not None), f"{name}: unexpected exit status:\n{output}")
+        expected = set() if failure_detail is None else {"profiler_overhead"}
+        require(failed_gates(bundle_dir) == expected, f"{name}: expected failed gates {expected}:\n{output}")
+        if failure_detail is not None:
+            require("FAIL profiler_overhead:" in output and failure_detail in output, f"{name}: {output}")
+
+
 def floor_breach(bundle_dir: Path, _run_dir: Path) -> None:
     path = bundle_dir / "samples.jsonl"
     samples = f0corr.load_jsonl(path)
@@ -497,6 +524,7 @@ CASES = (
     ("same_contract_for_granite", in_tmp(check_same_contract_for_granite)),
     ("missing_stays_explicit", in_tmp(check_missing_stays_explicit)),
     ("missing_power_blocks_rates", in_tmp(check_missing_power_blocks_rates)),
+    ("profiler_overhead_ratio", in_tmp(check_profiler_overhead_ratio)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
     ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),

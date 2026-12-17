@@ -45,6 +45,7 @@ SCHEMA = "bkl.f0_bundle.v1"
 COMPUTE_CAPABILITY = "12.0"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 DATASET_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+PROFILER_RATIO_REL_TOL = 1e-6
 SAMPLER_INPUTS = ("samples.jsonl", "capability.json", "clock-skew.json", "overhead.json")
 AGOGE_INPUTS = {
     "agoge/agoge-markers.jsonl": "telemetry/agoge-markers.jsonl",
@@ -224,10 +225,28 @@ def gate_profile_window(inputs: Inputs) -> tuple[bool, str]:
 
 def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
     overhead = (inputs.window or {}).get("overhead") or {}
+    if not isinstance(overhead, dict):
+        return False, "profiler overhead must be an object"
+    status = overhead.get("status")
     ratio = overhead.get("ratio")
-    passed = (overhead.get("status") == "ok" and isinstance(ratio, (int, float)) and not isinstance(ratio, bool)
-              and math.isfinite(ratio) and ratio > 0)
-    return passed, f"status={overhead.get('status')} ratio={overhead.get('ratio')}"
+    detail = f"status={status} ratio={ratio}"
+    if status != "ok":
+        return False, detail
+
+    for key in ("profiled_step_mean_s", "unprofiled_step_mean_s", "ratio"):
+        value = overhead.get(key)
+        if (not isinstance(value, (int, float)) or isinstance(value, bool)
+                or not 0 < value <= sys.float_info.max):
+            return False, f"{key} must be a finite positive number"
+
+    expected = overhead["profiled_step_mean_s"] / overhead["unprofiled_step_mean_s"]
+    if not math.isfinite(expected) or expected <= 0:
+        return False, "recomputed profiler overhead ratio must be finite and positive"
+    tolerance = expected * PROFILER_RATIO_REL_TOL
+    # Compare in ratio space so subtracting near-equal values cannot reject a boundary.
+    if not expected - tolerance <= ratio <= expected + tolerance:
+        return False, f"{detail} recomputed_ratio={expected} relative_tolerance={PROFILER_RATIO_REL_TOL:g}"
+    return True, detail
 
 
 def gate_sampler_overhead(inputs: Inputs) -> tuple[bool, str]:

@@ -108,8 +108,9 @@ and [#55](https://github.com/rmems/blackwell-kernel-lab/issues/55)
 pending until a ShipOfTheseus canary writes a real bundle:
 
 - Stamp a stable Agoge `agoge_run_id` on the canary.
-- Assemble it with `tools/f0_bundle.py`. A row links a bundle only when
-  `bundle.json` says `qualified: true`.
+- Assemble it with `tools/f0_bundle.py`. Before linking a bundle, confirm
+  `python3 tools/f0_bundle.py verify --bundle-dir results/f0-sampler/<id>`
+  exits successfully under the current qualification rules.
 - Link the BKL JSONL bundle + #55 summary from the table’s **Bundle** column.
 - Keep this table as the concise train-fit summary. Peak VRAM / min headroom
   here must agree with the #55 derivation within that issue’s aggregation

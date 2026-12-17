@@ -262,11 +262,16 @@ MiniCPM5 and Granite meet the same contract:
 | `capability_bound` | Samples bind to `capability.json` |
 | `joined` | At least one train-phase join, none refused |
 | `profile_window` | The window is complete, records at least one kernel, and contains a sample joined to training on the same host and GPU |
-| `profiler_overhead` | Agoge measured a ratio, which needs an unprofiled step in the same run |
+| `profiler_overhead` | Agoge reports `status: ok` with finite positive profiled and unprofiled step means from the same run and a finite positive ratio that agrees with their quotient |
 | `sampler_overhead` | `overhead_ok` is true |
 | `headroom` | `floor_held` and the derived host floor both hold (≥2048 MiB) |
 | `throughput` | Agoge's counters give tokens/s, with at least one step interval |
 | `energy` | J/step and J/token are both emitted |
+
+The profiler overhead gate recomputes the ratio as
+`profiled_step_mean_s / unprofiled_step_mean_s`. The recorded ratio can differ
+by at most `1e-6` times the recomputed ratio (one part per million) to allow for
+rounding. The comparison has no absolute tolerance.
 
 `verify` carries forward the recorded BKL checkout identity. Independent
 confirmation of that identity requires the original checkout or build provenance.
@@ -275,8 +280,9 @@ record a commit of its own. A missing metric that a gate does not need, such as
 `temperature_memory` on this card, stays null and is counted in
 `field_status_counts`.
 
-CPU tests: `python3 tools/check_f0_bundle.py`. They use NVML fakes and a
-synthetic Agoge stream, so they do not accept a live run.
+Run `python3 tools/check_f0_bundle.py` for the CPU tests. The harness uses NVML
+fakes and a synthetic Agoge stream. Its `profiler_overhead_ratio` case varies
+the step means and ratio in the generated `telemetry/profile-window.json`.
 
 ## Mapping later (Theseus / Thalamic)
 
