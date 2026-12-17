@@ -53,9 +53,12 @@ levels. Cell D is `deferred` when omitted. Cells B and C are `unavailable`
 through this runner because it uses the server's Flash Attention and CUDA
 graph configuration for all requests.
 
-Each invocation loads and warms the model with an `A` prefix, then measures
-the same request with a `B` prefix before unloading it. Warmup is excluded.
-The runner alternates the A/D order across at least three invocations. It
+Each model sample starts with a warmup request using an `A` prefix, then
+measures the request with a `B` prefix. The runner waits for the model to
+unload before moving on. Within one CLI invocation, the A/D order alternates
+between measurement rounds, with three rounds by default. The runner uses a
+per-port lock to prevent concurrent ablation runs in the same user session.
+Use a dedicated server to keep other clients from interfering. The runner
 records raw engine durations in nanoseconds and requires a 10% median decode
 time reduction for cell D to pass. A completed comparison with `no-go` still
 writes its evidence and exits successfully. Check the last D row for the

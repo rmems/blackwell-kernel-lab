@@ -2,6 +2,7 @@
 """Run the supported cells of the local Ollama L1 ablation."""
 
 import argparse
+from contextlib import contextmanager
 import hashlib
 import http.client
 import json
@@ -13,10 +14,11 @@ import statistics
 import subprocess  # nosec B404 — only the fixed GPU probe below uses subprocess
 import sys
 import tempfile
+import time
 
 
-def api(port, path, payload=None):
-    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=120)
+def api(port, path, payload=None, *, timeout=120):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         method, body = ("GET", None) if payload is None else ("POST", json.dumps(payload))
         connection.request(method, "/api/" + path, body, {"Content-Type": "application/json"})
@@ -81,6 +83,17 @@ def generate(args, model, digest, prompt):
                 prompt_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"])
 
 
+def unload(port, model, digest):
+    api(port, "generate", {"model": model, "keep_alive": 0, "stream": False})
+    deadline = time.monotonic() + 30
+    while (remaining := deadline - time.monotonic()) > 0:
+        models = api(port, "ps", timeout=remaining)["models"]
+        if all(entry["digest"] != digest for entry in models):
+            return
+        time.sleep(min(0.2, remaining))
+    raise ValueError(f"model did not unload within 30 seconds: {model}")
+
+
 def measure(args, cell, model, digest, prompt, run):
     headroom()
     if api(args.port, "ps")["models"]:
@@ -89,7 +102,7 @@ def measure(args, cell, model, digest, prompt, run):
         generate(args, model, digest, "A\n" + prompt)
         sample = generate(args, model, digest, "B\n" + prompt)
     finally:
-        api(args.port, "generate", {"model": model, "keep_alive": 0, "stream": False})
+        unload(args.port, model, digest)
     return dict(sample, cell=cell, run=run, outcome="measured", model=model, digest=digest)
 
 
@@ -191,6 +204,25 @@ def run(args):
     print(path)
 
 
+@contextmanager
+def server_lock(port):
+    lock_path = Path(tempfile.gettempdir()) / f"bkl-l1-ablation-{port}.lock"
+    # Keep the file in place so every process locks the same file. The OS
+    # releases the lock when the handle closes, including on process exit.
+    with lock_path.open("a+b") as lock:
+        lock.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise ValueError(f"another ablation run is using Ollama port {port}") from error
+        yield
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
@@ -210,7 +242,8 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.jsonl", args.output):
         parser.error("output must be a JSONL basename")
     try:
-        run(args)
+        with server_lock(args.port):
+            run(args)
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException, subprocess.SubprocessError) as error:
         print(f"L1 ablation: {error}", file=sys.stderr)
         return 1

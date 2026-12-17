@@ -20,6 +20,8 @@ GPU = "GPU-test, 12.0, 4096\n"
 class FakeOllama:
     def __init__(self):
         self.loaded = None
+        self.unload_pending = False
+        self.pending_polls = 0
         self.generated = []
         self.requests = []
         self.status = {"cloud": {"disabled": True}}
@@ -37,6 +39,10 @@ class FakeOllama:
             self.generate(json.loads(body))
             return
         loaded = [dict(self.loaded, size=1024, size_vram=1024)] if self.loaded else []
+        if path == "/api/ps" and self.unload_pending:
+            self.pending_polls += 1
+            self.unload_pending = False
+            self.loaded = None
         self.response = {
             "/api/tags": {"models": self.tags},
             "/api/status": self.status,
@@ -46,7 +52,7 @@ class FakeOllama:
 
     def generate(self, payload):
         if payload.get("keep_alive") == 0:
-            self.loaded = None
+            self.unload_pending = True
             self.response = {}
             return
         self.loaded = next(tag for tag in self.tags if tag["name"] == payload["model"])
@@ -82,6 +88,7 @@ class AblationCliTests(unittest.TestCase):
                  patch("shutil.which", return_value=executable) as which, \
                  patch("subprocess.check_output", return_value=gpu_output) as smi, \
                  patch("http.client.HTTPConnection", return_value=fake), \
+                 patch("time.sleep"), \
                  redirect_stdout(stdout), redirect_stderr(stderr):
                 with self.assertRaises(SystemExit) as exit_result:
                     runpy.run_path(str(SCRIPT), run_name="__main__")
@@ -105,7 +112,17 @@ class AblationCliTests(unittest.TestCase):
         self.assertEqual([row["run"] for row in measured], [1, 2, 3])
         self.assertTrue(all(row["gpu_uuid"] == "GPU-test" for row in measured))
         self.assertEqual(len(fake.generated), 6)
+        self.assertEqual(fake.pending_polls, 3)
         self.assertIsNone(fake.loaded)
+
+    def test_second_invocation_cannot_use_the_same_server(self):
+        lock = runpy.run_path(str(SCRIPT))["server_lock"]
+        with lock(11434):
+            code, _, stderr, rows, fake = self.run_cli()
+        self.assertEqual(code, 1)
+        self.assertIn("another ablation run is using Ollama port 11434", stderr)
+        self.assertEqual(rows, [])
+        self.assertEqual(fake.requests, [])
 
     def test_alternate_quantization_preserves_alternating_order(self):
         code, _, stderr, rows, _ = self.run_cli(alternate=True)
