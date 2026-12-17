@@ -214,28 +214,20 @@ def check_invocations(
 
 
 def check_summary(summary: dict, medians: dict[str, list[float]]) -> None:
-    recomputed_medians = {mode: median(medians[mode]) for mode in MODES}
-    for mode, recomputed in recomputed_medians.items():
+    recomputed_medians = {}
+    for mode, values in medians.items():
+        recomputed = median(values)
+        recomputed_medians[mode] = recomputed
         field = f"{mode}_median_ms"
         reported = positive_median(summary[field], f"summary.{field}")
+        displayed = report_number(recomputed)
         require(
-            reported == report_number(recomputed),
-            f"summary.{field} is {reported}, recomputed {report_number(recomputed)}"
-            " from invocation medians",
+            reported == displayed,
+            f"summary.{field} is {reported}, recomputed {displayed} from invocation medians",
         )
     check_improvement(
         summary, recomputed_medians["ordinary"], recomputed_medians["partitioned"], "summary"
     )
-
-
-def check_decision(decision: dict, recomputed_gates: list[bool]) -> None:
-    passed_all_three = all(recomputed_gates)
-    for field in ("passed_all_three", "follow_up_justified"):
-        reported = decision[field]
-        require(
-            reported is passed_all_three,
-            f"{field} is {reported}, recomputed {passed_all_three}",
-        )
 
 
 def check_measured(data: dict) -> None:
@@ -264,7 +256,13 @@ def check_measured(data: dict) -> None:
     )
     medians, recomputed_gates = check_invocations(data["invocations"], required_improvement)
     check_summary(data["summary"], medians)
-    check_decision(decision, recomputed_gates)
+    passed_all_three = all(recomputed_gates)
+    for field in ("passed_all_three", "follow_up_justified"):
+        reported = decision[field]
+        require(
+            reported is passed_all_three,
+            f"{field} is {reported}, recomputed {passed_all_three}",
+        )
 
 
 def check_skipped(data: dict) -> None:
