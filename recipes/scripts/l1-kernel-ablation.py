@@ -55,6 +55,10 @@ def residency(port, digest):
     model = models[0]
     if model["digest"] != digest or model["size"] <= 0 or model["size_vram"] != model["size"]:
         raise ValueError("the pinned local model must be fully GPU resident")
+    context = model["context_length"]
+    if not isinstance(context, int) or isinstance(context, bool) or context < 1:
+        raise ValueError("invalid resident model context length")
+    return context
 
 
 def response_timings(response):
@@ -75,11 +79,12 @@ def generate(args, model, digest, prompt):
     counts = (response["prompt_eval_count"], response["eval_count"])
     if response["done"] is not True or counts != (args.prompt_tokens, args.output_tokens):
         raise ValueError("unexpected prompt or generated token count")
-    residency(args.port, digest)
+    context = residency(args.port, digest)
     after_gpu, after = headroom()
     if after_gpu != gpu:
         raise ValueError("GPU identity changed during measurement")
     return dict(response_timings(response), gpu_uuid=gpu, free_mib_before=before, free_mib_after=after,
+                context=context,
                 prompt_tokens=response["prompt_eval_count"], output_tokens=response["eval_count"])
 
 
@@ -163,6 +168,8 @@ DEFERRED_QUANTIZATION = {
 
 
 def comparison(rows):
+    if len({row["context"] for row in rows}) != 1:
+        raise ValueError("A/D comparison requires matching effective contexts")
     by_cell = {"A": [], "D": []}
     for row in rows:
         by_cell[row["cell"]].append(row["eval_duration"])
@@ -192,7 +199,7 @@ def run(args):
         for cell, model in chosen:
             tag = tags[model]
             sample = measure(args, cell, model, tag["digest"], prompt, index)
-            rows.append(dict(sample, engine_version=version, context=args.context,
+            rows.append(dict(sample, engine_version=version,
                              quantization=tag["details"]["quantization_level"],
                              prompt_sha256=prompt_digest))
         chosen.reverse()

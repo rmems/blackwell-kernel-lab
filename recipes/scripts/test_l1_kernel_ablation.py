@@ -27,6 +27,7 @@ class FakeOllama:
         self.status = {"cloud": {"disabled": True}}
         self.response_overrides = {}
         self.alternate_duration = 800
+        self.contexts = {"base": 2048, "alt": 2048}
         self.tags = [
             {"name": name, "digest": digit * 64,
              "details": {"quantization_level": quant}}
@@ -38,7 +39,8 @@ class FakeOllama:
         if path == "/api/generate":
             self.generate(json.loads(body))
             return
-        loaded = [dict(self.loaded, size=1024, size_vram=1024)] if self.loaded else []
+        loaded = [dict(self.loaded, size=1024, size_vram=1024,
+                       context_length=self.contexts[self.loaded["name"]])] if self.loaded else []
         if path == "/api/ps" and self.unload_pending:
             self.pending_polls += 1
             self.unload_pending = False
@@ -136,6 +138,17 @@ class AblationCliTests(unittest.TestCase):
                          ["A", "D", "D", "A", "A", "D"])
         self.assertEqual(rows[-1]["outcome"], "pass")
         self.assertAlmostEqual(rows[-1]["median_decode_reduction"], 0.2)
+
+    def test_records_loaded_context_and_rejects_mixed_contexts(self):
+        fake = FakeOllama()
+        fake.contexts["base"] = 1024
+        code, _, stderr, rows, _ = self.run_cli(fake=fake)
+        self.assertEqual(code, 0, stderr)
+        self.assertEqual([row["context"] for row in rows[3:]], [1024] * 3)
+        code, _, stderr, rows, _ = self.run_cli(fake=fake, alternate=True)
+        self.assertEqual(code, 1)
+        self.assertIn("matching effective contexts", stderr)
+        self.assertEqual(rows, [])
 
     def test_ten_percent_gate_includes_exact_boundary(self):
         outcomes = ((899, "pass"), (900, "pass"), (901, "no-go"))

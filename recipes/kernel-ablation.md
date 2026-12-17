@@ -26,13 +26,14 @@ sm_100**; do not assume MIG or datacenter-only features.
 ## Run with a local Ollama server
 
 Use a dedicated, idle Ollama server on loopback with the model tags already
-installed. Set `OLLAMA_NO_CLOUD=1` and `OLLAMA_GPU_OVERHEAD=2147483648`
-in the Ollama server's environment before starting it. The overhead setting
-reserves 2 GiB in Ollama's GPU fit calculation before loading the model
-and its context.
+installed. Use Ollama with GGUF automatic fitting enabled. Set
+`LLAMA_ARG_FIT_TARGET=2048` for the llama.cpp runner's free VRAM target
+in MiB, alongside the scheduler reserve `OLLAMA_GPU_OVERHEAD=2147483648`
+in bytes. Set these variables in the server's environment before it starts.
 
 ```bash
-OLLAMA_NO_CLOUD=1 OLLAMA_GPU_OVERHEAD=2147483648 ollama serve
+OLLAMA_NO_CLOUD=1 OLLAMA_GPU_OVERHEAD=2147483648 \
+  LLAMA_ARG_FIT=on LLAMA_ARG_FIT_TARGET=2048 ollama serve
 ```
 
 The runner requires
@@ -58,7 +59,9 @@ python3 recipes/scripts/l1-kernel-ablation.py \
 Add `--alternate "$ALT_TAG"` for cell D. Use another quantization of the same
 source checkpoint and record that checkpoint and the Ollama server settings
 alongside the run. The runner checks for distinct digests and quantization
-levels. Cell D is `deferred` when omitted. Cells B and C are `unavailable`
+levels. The runner records the loaded context reported by Ollama and requires
+all A/D samples to share that effective context before issuing a verdict.
+Cell D is `deferred` when omitted. Cells B and C are `unavailable`
 through this runner because it uses the server's Flash Attention and CUDA
 graph configuration for all requests.
 
