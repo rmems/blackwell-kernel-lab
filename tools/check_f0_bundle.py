@@ -416,6 +416,9 @@ def stale_sampler_pass(bundle_dir: Path, run_dir: Path) -> None:
 def check_sampler_overhead(tmp: Path) -> None:
     bundle_dir, run_dir = prepared(tmp)
     require(assemble(bundle_dir, run_dir)[0] == 0, "zero-duration samples should qualify")
+    recorded = read_json(bundle_dir / "bundle.json")["sampler"]
+    require(recorded["overhead_ratio"] == 0.0, "a measured zero ratio must survive publication")
+    require(recorded["collect_duration_ns"] == {"median": 0.0, "max": 0}, "preserve zero durations")
     inputs = f0_bundle.load_inputs(bundle_dir)
     require(all(row["collect_duration_ns"] == 0 for row in inputs.samples), "expected scripted zero durations")
     for key, wrong in (
@@ -504,6 +507,30 @@ def check_nonfinite_sampler_budget(tmp: Path) -> None:
             require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
             code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
             require(code == 1 and "reproduced; qualified=False" in output, f"{key}={value}: {output}")
+
+
+def check_nonfinite_sampler_statistics(tmp: Path) -> None:
+    for key, token, reported, expected in (
+        ("overhead_ratio", "NaN", "TOKEN", None),
+        ("overhead_ratio", "1e309", "TOKEN", None),
+        ("collect_duration_ns", "-1e309", {"median": "TOKEN", "max": 0}, {"median": None, "max": 0}),
+    ):
+        root = tmp / token
+        root.mkdir()
+        bundle_dir, run_dir = prepared(root)
+        path = bundle_dir / "overhead.json"
+        overhead = {**read_json(path), key: reported}
+        # Write the literal exponent: encoding a Python infinity would emit Infinity.
+        path.write_text(json.dumps(overhead).replace('"TOKEN"', token), encoding="utf-8")
+        digest = f0_bundle.sha256_file(path)
+        code, output = assemble(bundle_dir, run_dir)
+        require(code == 1 and key in output, f"{key}={token}: {output}")
+        record = read_json(bundle_dir / "bundle.json")
+        require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
+        require(record["inputs"]["overhead.json"] == digest, "retain the raw overhead digest")
+        require(record["sampler"][key] == expected, f"{key}: mark only the non-finite reading unavailable")
+        code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+        require(code == 1 and "reproduced; qualified=False" in output, f"{key}={token}: {output}")
 
 
 def foreign_manifest(_bundle: Path, run_dir: Path) -> None:
@@ -635,6 +662,7 @@ CASES = (
     ("sampler_overhead", in_tmp(check_sampler_overhead)),
     ("sampler_timing", in_tmp(check_sampler_timing)),
     ("nonfinite_sampler_budget", in_tmp(check_nonfinite_sampler_budget)),
+    ("nonfinite_sampler_statistics", in_tmp(check_nonfinite_sampler_statistics)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
     ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),

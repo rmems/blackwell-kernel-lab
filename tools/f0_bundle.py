@@ -390,8 +390,17 @@ def workload(inputs: Inputs) -> dict[str, Any]:
     return {"model_id": run["model_id"], "model_revision": run["model_revision"], "dataset": run["dataset"]}
 
 
+def sampler_statistic(value: Any) -> Any:
+    """Publish finite readings and mark unavailable ones null, including nested median/max values."""
+    if isinstance(value, dict):
+        return {key: sampler_statistic(reading) for key, reading in value.items()}
+    if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    return None
+
+
 def sampler_block(overhead: dict[str, Any]) -> dict[str, Any]:
-    return {key: overhead.get(key) for key in SAMPLER_FIELDS}
+    return {key: sampler_statistic(overhead.get(key)) for key in SAMPLER_FIELDS}
 
 
 def build_record(inputs: Inputs, digests: dict[str, str], summary_text: str, checkout: dict[str, Any]) -> dict[str, Any]:
@@ -445,11 +454,12 @@ def assemble(sampler_dir: Path, agoge_run_dir: Path) -> int:
     inputs = load_inputs(sampler_dir)
     summary_text = canonical_json(inputs.summary)
     record = build_record(inputs, digests, summary_text, bkl_checkout())
+    record_text = canonical_json(record)
     if input_digests(sampler_dir) != digests:
         raise BundleError("inputs changed during assembly; stop sampling before assembling")
     publish_text(sampler_dir / "efficiency.json", summary_text)
     publish_text(sampler_dir / "efficiency.md", write_report(None, inputs.summary))
-    publish_text(sampler_dir / "bundle.json", canonical_json(record))
+    publish_text(sampler_dir / "bundle.json", record_text)
     print_gates(record["gates"])
     print(f"{sampler_dir / 'bundle.json'}: qualified={record['qualified']}")
     return 0 if record["qualified"] else 1
