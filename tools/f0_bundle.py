@@ -38,6 +38,7 @@ import summarize_f0_efficiency as f0eff
 from f0_clock import ClockError, check_clock_skew_record
 from f0_efficiency_numbers import SummaryError, coalesced_headroom_values
 from f0_efficiency_report import write_report
+from f0_sampler_support import make_overhead
 from host_cli import STDERR_DEVNULL, CalledProcessError, capture_git
 from nvml_schema import bind_samples
 
@@ -47,6 +48,7 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 DATASET_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PROFILER_RATIO_REL_TOL = 1e-6
 SAMPLER_INPUTS = ("samples.jsonl", "capability.json", "clock-skew.json", "overhead.json")
+SAMPLER_FIELDS = ("cadence_ms", "sample_count", "observed_interval_ns", "jitter_ns", "collect_duration_ns", "overhead_ratio")
 AGOGE_INPUTS = {
     "agoge/agoge-markers.jsonl": "telemetry/agoge-markers.jsonl",
     "agoge/profile-window.json": "telemetry/profile-window.json",
@@ -250,9 +252,28 @@ def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
 
 
 def gate_sampler_overhead(inputs: Inputs) -> tuple[bool, str]:
-    overhead = inputs.overhead
-    detail = f"overhead_ok={overhead.get('overhead_ok')} ratio={overhead.get('overhead_ratio')}"
-    return overhead.get("overhead_ok") is True, detail
+    if not inputs.samples:
+        return False, "empty sample stream"
+    cadence = inputs.samples[0].get("cadence_ms")
+    try:
+        for index, sample in enumerate(inputs.samples, start=1):
+            f0corr.require_positive_int(sample.get("cadence_ms"), f"sample {index}: invalid cadence_ms")
+            if sample["cadence_ms"] != cadence:
+                return False, f"sample {index}: inconsistent cadence_ms"
+            # make_overhead skips missing durations. Qualification requires every reading.
+            f0corr.require_nonneg_int(
+                sample.get("collect_duration_ns"), f"sample {index}: invalid collect_duration_ns"
+            )
+        expected = make_overhead(inputs.run_id, cadence, inputs.samples)
+    except (f0corr.SchemaError, OverflowError) as error:
+        return False, str(error)
+
+    for key in (*SAMPLER_FIELDS, "overhead_budget_ratio", "overhead_budget_collect_ns", "overhead_ok"):
+        # Compare the producer's JSON values so a boolean cannot stand in for a numeric zero or one.
+        if canonical_json(inputs.overhead.get(key)) != canonical_json(expected[key]):
+            return False, f"overhead.json {key} disagrees with samples or budget: expected {expected[key]}"
+    detail = f"overhead_ok={expected['overhead_ok']} ratio={expected['overhead_ratio']}"
+    return expected["overhead_ok"] is True, detail
 
 
 def gate_headroom(inputs: Inputs) -> tuple[bool, str]:
@@ -352,8 +373,7 @@ def workload(inputs: Inputs) -> dict[str, Any]:
 
 
 def sampler_block(overhead: dict[str, Any]) -> dict[str, Any]:
-    keys = ("cadence_ms", "sample_count", "observed_interval_ns", "jitter_ns", "collect_duration_ns", "overhead_ratio")
-    return {key: overhead.get(key) for key in keys}
+    return {key: overhead.get(key) for key in SAMPLER_FIELDS}
 
 
 def build_record(inputs: Inputs, digests: dict[str, str], summary_text: str, checkout: dict[str, Any]) -> dict[str, Any]:

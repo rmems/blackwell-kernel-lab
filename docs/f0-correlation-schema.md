@@ -263,10 +263,16 @@ MiniCPM5 and Granite meet the same contract:
 | `joined` | At least one train-phase join, none refused |
 | `profile_window` | The window is complete, records at least one kernel, and contains a sample joined to training on the same host and GPU |
 | `profiler_overhead` | Agoge reports `status: ok` with finite positive profiled and unprofiled step means from the same run and a finite positive ratio that agrees with their quotient |
-| `sampler_overhead` | `overhead_ok` is true |
+| `sampler_overhead` | The recorded timing statistics and budget verdict match the samples, and the recomputed median collection time meets both budget limits |
 | `headroom` | `floor_held` and the derived host floor both hold (≥2048 MiB) |
 | `throughput` | Agoge's counters give tokens/s, with at least one step interval |
 | `energy` | J/step and J/token are both emitted |
+
+The sampler gate requires a nonempty stream with one positive cadence and a
+nonnegative integer `collect_duration_ns` on every sample. Zero is a valid
+measurement. It recomputes the sample count, cadence, collection, interval and
+jitter statistics, overhead ratio, budget limits and verdict with `make_overhead`.
+The median collection time must be at most 50 ms and at most 5% of the cadence.
 
 The profiler overhead gate recomputes the ratio as
 `profiled_step_mean_s / unprofiled_step_mean_s`. The recorded ratio can differ

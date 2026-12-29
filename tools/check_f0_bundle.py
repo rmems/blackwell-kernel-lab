@@ -17,6 +17,7 @@ import math
 import sys
 import tempfile
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -397,7 +398,65 @@ def floor_breach(bundle_dir: Path, _run_dir: Path) -> None:
 
 
 def sampler_over_budget(bundle_dir: Path, _run_dir: Path) -> None:
-    write_json(bundle_dir / "overhead.json", {**read_json(bundle_dir / "overhead.json"), "overhead_ok": False})
+    samples = f0corr.load_jsonl(bundle_dir / "samples.jsonl")
+    for sample in samples:
+        sample["collect_duration_ns"] = 50_000_001
+    write_jsonl(bundle_dir / "samples.jsonl", samples)
+    overhead = sampler.make_overhead(RUN_ID, 1000, samples)
+    require(overhead["overhead_ok"] is False, "fixture must exceed the sampler budget")
+    write_json(bundle_dir / "overhead.json", overhead)
+
+
+def stale_sampler_pass(bundle_dir: Path, run_dir: Path) -> None:
+    sampler_over_budget(bundle_dir, run_dir)
+    path = bundle_dir / "overhead.json"
+    write_json(path, {**read_json(path), "overhead_ok": True})
+
+
+def check_sampler_overhead(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "zero-duration samples should qualify")
+    inputs = f0_bundle.load_inputs(bundle_dir)
+    require(all(row["collect_duration_ns"] == 0 for row in inputs.samples), "expected scripted zero durations")
+    for key, wrong in (
+        ("sample_count", SAMPLES - 1),
+        ("cadence_ms", 500),
+        ("observed_interval_ns", {"median": 1.0, "max": 1}),
+        ("jitter_ns", {"median": 0.0, "max": 1}),
+        ("collect_duration_ns", {"median": 1.0, "max": 0}),
+        ("collect_duration_ns", {"median": 0.0, "max": 1}),
+        ("collect_duration_ns", {"median": False, "max": 0}),
+        ("overhead_ratio", 0.01),
+        ("overhead_budget_ratio", 0.10),
+        ("overhead_budget_collect_ns", 100_000_000),
+        ("overhead_ok", False),
+        ("overhead_ok", 1),
+    ):
+        missing = inputs.overhead.copy()
+        del missing[key]
+        for record in (missing, {**inputs.overhead, key: wrong}):
+            passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, overhead=record))
+            require(not passed and key in detail, f"{key}={record.get(key)!r}: {detail}")
+
+    first, *rest = inputs.samples
+    missing = first.copy()
+    del missing["collect_duration_ns"]
+    for changed in (
+        missing,
+        dict(first, collect_duration_ns=False),
+        dict(first, collect_duration_ns=-1),
+        dict(first, collect_duration_ns=1),
+        dict(first, cadence_ms=500),
+    ):
+        passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, samples=[changed, *rest]))
+        require(not passed, f"accepted changed sample: {detail}")
+    require(not f0_bundle.gate_sampler_overhead(replace(inputs, samples=[]))[0], "empty stream cannot qualify")
+
+    for duration, within_budget in ((25_000_000, True), (25_000_001, False)):
+        samples = [dict(first, cadence_ms=500, collect_duration_ns=duration)]
+        overhead = sampler.make_overhead(RUN_ID, 500, samples)
+        passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, samples=samples, overhead=overhead))
+        require(passed is within_budget, f"5% cadence limit at {duration} ns: {detail}")
 
 
 def foreign_manifest(_bundle: Path, run_dir: Path) -> None:
@@ -423,6 +482,7 @@ NOT_QUALIFIED = (
     ("no_profiler_baseline", no_profiler_baseline, {"profiler_overhead"}),
     ("floor_breach", floor_breach, {"headroom"}),
     ("sampler_over_budget", sampler_over_budget, {"sampler_overhead"}),
+    ("stale_sampler_pass", stale_sampler_pass, {"sampler_overhead"}),
     ("foreign_manifest", foreign_manifest, {"run_identity"}),
     ("foreign_gpu", foreign_gpu, {"joined", "headroom", "energy", "profile_window"}),
 )
@@ -525,6 +585,7 @@ CASES = (
     ("missing_stays_explicit", in_tmp(check_missing_stays_explicit)),
     ("missing_power_blocks_rates", in_tmp(check_missing_power_blocks_rates)),
     ("profiler_overhead_ratio", in_tmp(check_profiler_overhead_ratio)),
+    ("sampler_overhead", in_tmp(check_sampler_overhead)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
     ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),
