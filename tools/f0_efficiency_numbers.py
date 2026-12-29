@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import statistics
 from collections import defaultdict
+from itertools import pairwise
 from typing import Any
 
 import check_f0_correlation as f0corr
@@ -249,28 +250,16 @@ def step_durations_s(markers: list[dict[str, Any]]) -> list[float]:
     return [seconds / step_delta for step_delta, seconds in marker_step_intervals(markers)]
 
 
-def counter_span(ordered: list[dict[str, Any]], key: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-    """First and last marker carrying the counter. Lifecycle markers may hold null."""
+def counter_span(ordered: list[dict[str, Any]], key: str) -> list[dict[str, Any]] | None:
+    """Keep successive reports in the selected run, skipping lifecycle gaps."""
     carrying = [marker for marker in ordered if counter_or_none(marker, key) is not None]
-    if len(carrying) < 2:
-        return None
-    return carrying[0], carrying[-1]
+    return carrying if len(carrying) >= 2 else None
 
 
-def counter_delta(span: tuple[dict[str, Any], dict[str, Any]] | None, key: str) -> int | None:
-    if span is None:
+def counter_delta(span: list[dict[str, Any]] | None, key: str) -> int | None:
+    if span is None or any(current[key] < previous[key] for previous, current in pairwise(span)):
         return None
-    start = counter_or_none(span[0], key)
-    end = counter_or_none(span[1], key)
-    if start is None or end is None or end < start:
-        return None
-    return end - start
-
-
-def counter_rate(span: tuple[dict[str, Any], dict[str, Any]] | None, key: str) -> float | None:
-    if span is None:
-        return None
-    return rate(counter_delta(span, key), elapsed_s(span[0], span[1]))
+    return span[-1][key] - span[0][key]
 
 
 def agoge_reported_throughput(markers: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -294,23 +283,23 @@ def throughput_from_markers(markers: list[dict[str, Any]]) -> dict[str, Any]:
         "source": "agoge_counters_and_monotonic_ns",
         "not_inferred_from_gpu_load": True,
         "marker_count": len(ordered),
-        "tokens_accepted_delta": None,
-        "examples_accepted_delta": None,
         "elapsed_s": None,
-        "tokens_per_s": None,
-        "examples_per_s": None,
         "agoge_reported_tokens_per_s": agoge_reported_throughput(ordered),
     }
     if len(ordered) >= 2:
         payload["elapsed_s"] = r6(elapsed_s(ordered[0], ordered[-1]))
-    tokens = counter_span(ordered, "tokens_accepted")
-    examples = counter_span(ordered, "examples_accepted")
-    payload["token_elapsed_s"] = r6(elapsed_s(*tokens)) if tokens else None
-    payload["example_elapsed_s"] = r6(elapsed_s(*examples)) if examples else None
-    payload["tokens_accepted_delta"] = counter_delta(tokens, "tokens_accepted")
-    payload["examples_accepted_delta"] = counter_delta(examples, "examples_accepted")
-    payload["tokens_per_s"] = r6(counter_rate(tokens, "tokens_accepted"))
-    payload["examples_per_s"] = r6(counter_rate(examples, "examples_accepted"))
+    for key, elapsed_key, rate_key in (
+        ("tokens_accepted", "token_elapsed_s", "tokens_per_s"),
+        ("examples_accepted", "example_elapsed_s", "examples_per_s"),
+    ):
+        span = counter_span(ordered, key)
+        seconds = elapsed_s(span[0], span[-1]) if span else None
+        delta = counter_delta(span, key)
+        payload[elapsed_key] = r6(seconds)
+        payload[f"{key}_delta"] = delta
+        payload[rate_key] = r6(rate(delta, seconds))
+        if span and delta is None:
+            payload[f"{rate_key}_omitted_reason"] = f"{key}_reset"
     return payload
 
 
@@ -591,7 +580,7 @@ def energy_rates(
     bounds = (advancing[0][0]["monotonic_ns"], advancing[-1][1]["monotonic_ns"]) if advancing else None
     step_window = window_energy(samples or [], bounds, factor)
     tokens = counter_span(ordered, "tokens_accepted")
-    token_bounds = (tokens[0]["monotonic_ns"], tokens[1]["monotonic_ns"]) if tokens else None
+    token_bounds = (tokens[0]["monotonic_ns"], tokens[-1]["monotonic_ns"]) if tokens else None
     token_window = window_energy(samples or [], token_bounds, factor)
     aligned = step_window is not None and step_window["aligned"] and (token_window is None or token_window["aligned"])
     energy["approximate_joules_per_step"] = r6(aligned_quotient(step_window, step_count))
@@ -600,7 +589,7 @@ def energy_rates(
     energy["token_count_for_energy"] = throughput.get("tokens_accepted_delta")
     energy["step_energy_window"] = step_window
     energy["token_energy_window"] = token_window
-    energy["rates_omitted_reason"] = None if aligned else ENERGY_WINDOW_MISMATCH
+    energy["rates_omitted_reason"] = throughput.get("tokens_per_s_omitted_reason") if aligned else ENERGY_WINDOW_MISMATCH
     return energy
 
 

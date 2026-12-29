@@ -383,6 +383,61 @@ def check_training_event_boundaries() -> None:
         close(rated["approximate_joules_per_token"], 2.5, "use token counter interval")
 
 
+def check_counter_resets() -> None:
+    markers, samples = load_minicpm5()
+    reset = (0, 100, 20, 150)
+    tokens = (0, 50, 100, 150)
+    examples = (0, 1, 1, 3)
+    rows, grid = [], []
+    for run_id, token_counts, example_counts in (
+        ("token-reset", reset, examples),
+        ("example-reset", tokens, reset),
+        ("monotone", tokens, examples),
+    ):
+        for step, (token_count, example_count) in enumerate(zip(token_counts, example_counts, strict=True)):
+            stamp = step * 1_000_000_000
+            rows.append(clone(markers[0], agoge_run_id=run_id, monotonic_ns=stamp, global_step=step,
+                              event="step_end" if step else "train_start",
+                              tokens_accepted=token_count, examples_accepted=example_count))
+            sample = clone(samples[0], agoge_run_id=run_id, monotonic_ns=stamp, cadence_ms=1000)
+            set_measurement(sample, "power", 100.0, "W", "ok")
+            grid.append(sample)
+        # Between the second and third reports, one counter is null and the other absent.
+        lifecycle = clone(markers[0], agoge_run_id=run_id, event="step_begin", global_step=2,
+                          monotonic_ns=1_500_000_000, tokens_accepted=None)
+        del lifecycle["examples_accepted"]
+        rows.append(lifecycle)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        marker_path, sample_path = Path(tmp) / "markers.jsonl", Path(tmp) / "samples.jsonl"
+        marker_path.write_text("".join(json.dumps(row) + "\n" for row in reversed(rows)), encoding="utf-8")
+        sample_path.write_text("".join(json.dumps(row) + "\n" for row in grid), encoding="utf-8")
+        baseline = f0eff.summarize_paths(marker_path, sample_path, run_id="monotone")
+        token_reset = f0eff.summarize_paths(marker_path, sample_path, run_id="token-reset")
+        example_reset = f0eff.summarize_paths(marker_path, sample_path, run_id="example-reset")
+
+    close(baseline["throughput"]["tokens_per_s"], 50.0, "monotone tokens in a separate run")
+    close(baseline["throughput"]["examples_per_s"], 1.0, "equal readings are allowed")
+    close(baseline["energy"]["approximate_joules_per_token"], 2.0, "300 J / 150 tokens")
+    for summary, counter, affected, independent in (
+        (token_reset, "tokens_accepted", "tokens_per_s", "examples_per_s"),
+        (example_reset, "examples_accepted", "examples_per_s", "tokens_per_s"),
+    ):
+        throughput = summary["throughput"]
+        require(throughput[f"{counter}_delta"] is None, f"{counter}: reset invalidates the delta")
+        require(throughput[affected] is None, f"{affected}: reset invalidates the rate")
+        require(throughput[f"{affected}_omitted_reason"] == f"{counter}_reset", f"explain missing {affected}")
+        close(throughput[independent], baseline["throughput"][independent], f"preserve {independent}")
+        close(summary["energy"]["approximate_joules"], 300.0, "whole-run energy survives")
+        close(summary["energy"]["approximate_joules_per_step"], 100.0, "step energy survives")
+    energy = token_reset["energy"]
+    require(energy["approximate_joules_per_token"] is None, "reset tokens cannot divide energy")
+    require(energy["token_count_for_energy"] is None, "discard the reset denominator")
+    require(energy["token_energy_window"] == baseline["energy"]["token_energy_window"], "retain measured energy")
+    require(energy["rates_omitted_reason"] == "tokens_accepted_reset", "explain missing J/token")
+    require(example_reset["energy"] == baseline["energy"], "example reset leaves all energy metrics intact")
+
+
 def check_agoge_profile_identity_and_bounds() -> None:
     from f0_efficiency_compare import load_profile_rows, profile_window_summaries
 
@@ -526,6 +581,7 @@ CASES = (
     ("max_gap_factor_rejects_inf", check_max_gap_factor_rejects_inf),
     ("global_step_jump_denominator", check_global_step_jump_denominator),
     ("training_event_boundaries", check_training_event_boundaries),
+    ("counter_resets", check_counter_resets),
     ("agoge_profile_identity_and_bounds", check_agoge_profile_identity_and_bounds),
     ("duplicate_profile_window_refs", check_duplicate_profile_window_refs),
     ("train_fit_rejects_nan", check_train_fit_rejects_nan),
