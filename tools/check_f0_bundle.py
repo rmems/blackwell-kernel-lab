@@ -428,9 +428,12 @@ def check_sampler_overhead(tmp: Path) -> None:
         ("collect_duration_ns", {"median": False, "max": 0}),
         ("overhead_ratio", 0.01),
         ("overhead_budget_ratio", 0.10),
+        ("overhead_budget_ratio", "0.05"),
         ("overhead_budget_collect_ns", 100_000_000),
+        ("overhead_budget_collect_ns", 50_000_000.0),
         ("overhead_ok", False),
         ("overhead_ok", 1),
+        ("overhead_ok", "true"),
     ):
         missing = inputs.overhead.copy()
         del missing[key]
@@ -457,6 +460,50 @@ def check_sampler_overhead(tmp: Path) -> None:
         overhead = sampler.make_overhead(RUN_ID, 500, samples)
         passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, samples=samples, overhead=overhead))
         require(passed is within_budget, f"5% cadence limit at {duration} ns: {detail}")
+
+
+def check_sampler_timing(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    require(assemble(bundle_dir, run_dir)[0] == 0, "assemble timing fixture")
+    inputs = f0_bundle.load_inputs(bundle_dir)
+    first, second, third = inputs.samples[:3]
+    # Move the second read one ns early. The adjacent gaps have opposite jitter.
+    early = dict(second, monotonic_ns=second["monotonic_ns"] - 1, observed_interval_ns=NS - 1, jitter_ns=-1)
+    late = dict(third, observed_interval_ns=NS + 1, jitter_ns=1)
+    samples = [late, first, early]
+    overhead = sampler.make_overhead(RUN_ID, 1000, samples)
+    passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, samples=samples, overhead=overhead))
+    require(passed, f"valid shuffled samples with signed jitter: {detail}")
+
+    for key in ("observed_interval_ns", "jitter_ns"):
+        missing = second.copy()
+        del missing[key]
+        for samples in (
+            [{**first, key: 0}, second],
+            [first, missing],
+            [first, {**second, key: None}],
+            [first, {**second, key: 1}],
+            [first, {**second, key: False}],
+        ):
+            # Make the sidecar agree with the bad readings, leaving timestamps as independent evidence.
+            overhead = sampler.make_overhead(RUN_ID, 1000, samples)
+            passed, detail = f0_bundle.gate_sampler_overhead(replace(inputs, samples=samples, overhead=overhead))
+            require(not passed and key in detail, f"expected a failed gate for {key}: {detail}")
+
+
+def check_nonfinite_sampler_budget(tmp: Path) -> None:
+    for key in ("overhead_budget_ratio", "overhead_budget_collect_ns", "overhead_ok"):
+        for value in (math.nan, math.inf, -math.inf):
+            root = tmp / f"{key}_{value}"
+            root.mkdir()
+            bundle_dir, run_dir = prepared(root)
+            path = bundle_dir / "overhead.json"
+            write_json(path, {**read_json(path), key: value})
+            code, output = assemble(bundle_dir, run_dir)
+            require(code == 1 and key in output, f"{key}={value}: {output}")
+            require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
+            code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+            require(code == 1 and "reproduced; qualified=False" in output, f"{key}={value}: {output}")
 
 
 def foreign_manifest(_bundle: Path, run_dir: Path) -> None:
@@ -586,6 +633,8 @@ CASES = (
     ("missing_power_blocks_rates", in_tmp(check_missing_power_blocks_rates)),
     ("profiler_overhead_ratio", in_tmp(check_profiler_overhead_ratio)),
     ("sampler_overhead", in_tmp(check_sampler_overhead)),
+    ("sampler_timing", in_tmp(check_sampler_timing)),
+    ("nonfinite_sampler_budget", in_tmp(check_nonfinite_sampler_budget)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
     ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),

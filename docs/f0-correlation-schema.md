@@ -270,8 +270,12 @@ MiniCPM5 and Granite meet the same contract:
 
 The sampler gate requires a nonempty stream with one positive cadence and a
 nonnegative integer `collect_duration_ns` on every sample. Zero is a valid
-measurement. It recomputes the sample count, cadence, collection, interval and
-jitter statistics, overhead ratio, budget limits and verdict with `make_overhead`.
+measurement. In monotonic timestamp order, the first sample must record null
+`observed_interval_ns` and `jitter_ns`. Each later sample must record the gap
+from the previous timestamp and the signed difference between that gap and
+the planned cadence in nanoseconds. The gate passes the derived timings to
+`make_overhead` and checks the recorded count, cadence, statistics, overhead
+ratio, finite budget limits and boolean verdict against the result.
 The median collection time must be at most 50 ms and at most 5% of the cadence.
 
 The profiler overhead gate recomputes the ratio as
