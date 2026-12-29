@@ -410,6 +410,40 @@ def check_agoge_profile_identity_and_bounds() -> None:
     require(result["sample_count"] == 1, "Agoge samples must match identity and interval, including explicit refs")
 
 
+def check_duplicate_profile_window_refs() -> None:
+    from f0_efficiency_compare import profile_window_summaries
+
+    _, samples = load_minicpm5()
+    first = {"agoge_run_id": "run-A", "profile_window_ref": "slot1", "runtime_ms": 1}
+    second = dict(first, runtime_ms=2)
+    foreign = dict(first, agoge_run_id="run-B", runtime_ms=3)
+
+    for row in (first, foreign):
+        run_id = row["agoge_run_id"]
+        sample = clone(samples[0], agoge_run_id=run_id, profile_window_ref="slot1")
+        unique = profile_window_summaries([sample], [], [row], run_id)
+        window, = unique
+        require(window["sample_count"] == 1, f"{run_id}: the unique window should join")
+        require(window["compact_summary"]["runtime_ms"] == row["runtime_ms"], f"{run_id}: wrong runtime")
+        mixed = profile_window_summaries([sample], [], [foreign, first], run_id)
+        require(mixed == unique, f"{run_id}: the same reference on another run must leave the summary unchanged")
+
+    for name, left, right in (
+        ("forward", first, second),
+        ("reversed", second, first),
+        ("identical", first, dict(first)),
+    ):
+        try:
+            profile_window_summaries([], [], [foreign, left, right], "run-A")
+        except f0eff.SummaryError as error:
+            require(
+                str(error) == "duplicate profile_window_ref 'slot1' at input rows 2 and 3",
+                f"{name}: unexpected diagnostic: {error}",
+            )
+        else:
+            raise CheckError(f"{name}: duplicate profile window should be rejected")
+
+
 def check_train_fit_rejects_nan() -> None:
     bad = TRAIN_FIT.read_text().replace("2549", "NaN", 1)
     with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
@@ -493,6 +527,7 @@ CASES = (
     ("global_step_jump_denominator", check_global_step_jump_denominator),
     ("training_event_boundaries", check_training_event_boundaries),
     ("agoge_profile_identity_and_bounds", check_agoge_profile_identity_and_bounds),
+    ("duplicate_profile_window_refs", check_duplicate_profile_window_refs),
     ("train_fit_rejects_nan", check_train_fit_rejects_nan),
     ("compare_extrema_rejects_invalid", check_compare_extrema_rejects_invalid),
     ("phase_and_profile", check_phase_and_profile),
