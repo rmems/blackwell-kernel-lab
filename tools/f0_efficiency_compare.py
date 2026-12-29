@@ -98,11 +98,16 @@ def compact_profile_record(row: dict[str, Any]) -> dict[str, Any]:
 
 def index_profile_windows(rows: list[dict[str, Any]], run_id: str) -> dict[str, dict[str, Any]]:
     indexed: dict[str, dict[str, Any]] = {}
-    for row in rows:
+    positions: dict[str, int] = {}
+    for position, row in enumerate(rows, start=1):
         if row.get("agoge_run_id") not in (None, run_id):
             continue
         record = compact_profile_record(row)
-        indexed[record["profile_window_ref"]] = record
+        ref = record["profile_window_ref"]
+        if ref in positions:
+            raise SummaryError(f"duplicate profile_window_ref {ref!r} at input rows {positions[ref]} and {position}")
+        positions[ref] = position
+        indexed[ref] = record
     return indexed
 
 
