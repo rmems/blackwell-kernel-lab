@@ -49,7 +49,8 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 DATASET_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PROFILER_RATIO_REL_TOL = 1e-6
 SAMPLER_INPUTS = ("samples.jsonl", "capability.json", "clock-skew.json", "overhead.json")
-SAMPLER_FIELDS = ("cadence_ms", "sample_count", "observed_interval_ns", "jitter_ns", "collect_duration_ns", "overhead_ratio")
+SAMPLER_TIMING_FIELDS = ("observed_interval_ns", "jitter_ns", "collect_duration_ns")
+SAMPLER_FIELDS = ("cadence_ms", "sample_count", *SAMPLER_TIMING_FIELDS, "overhead_ratio")
 AGOGE_INPUTS = {
     "agoge/agoge-markers.jsonl": "telemetry/agoge-markers.jsonl",
     "agoge/profile-window.json": "telemetry/profile-window.json",
@@ -390,17 +391,25 @@ def workload(inputs: Inputs) -> dict[str, Any]:
     return {"model_id": run["model_id"], "model_revision": run["model_revision"], "dataset": run["dataset"]}
 
 
-def sampler_statistic(value: Any) -> Any:
-    """Publish finite readings and mark unavailable ones null, including nested median/max values."""
-    if isinstance(value, dict):
-        return {key: sampler_statistic(reading) for key, reading in value.items()}
-    if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+def sampler_reading(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):
         return value
     return None
 
 
 def sampler_block(overhead: dict[str, Any]) -> dict[str, Any]:
-    return {key: sampler_statistic(overhead.get(key)) for key in SAMPLER_FIELDS}
+    block: dict[str, Any] = {}
+    for key in SAMPLER_FIELDS:
+        value = overhead.get(key)
+        if key not in SAMPLER_TIMING_FIELDS:
+            block[key] = sampler_reading(value)
+        elif isinstance(value, dict):
+            block[key] = {stat: sampler_reading(value.get(stat)) for stat in ("median", "max")}
+        else:
+            block[key] = None
+    return block
 
 
 def build_record(inputs: Inputs, digests: dict[str, str], summary_text: str, checkout: dict[str, Any]) -> dict[str, Any]:

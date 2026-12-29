@@ -533,6 +533,30 @@ def check_nonfinite_sampler_statistics(tmp: Path) -> None:
         require(code == 1 and "reproduced; qualified=False" in output, f"{key}={token}: {output}")
 
 
+def check_sampler_summary_shape(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    path = bundle_dir / "overhead.json"
+    overhead = read_json(path)
+    overhead["overhead_ratio"] = {"value": 0}
+    overhead["sample_count"] = True
+    overhead["collect_duration_ns"] = {"median": {"value": 0}, "max": 0, "extra": 1}
+    overhead["jitter_ns"] = 0
+    write_json(path, overhead)
+    digest = f0_bundle.sha256_file(path)
+
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and failed_gates(bundle_dir) == {"sampler_overhead"}, output)
+    record = read_json(bundle_dir / "bundle.json")
+    require(record["inputs"]["overhead.json"] == digest, "retain the original sidecar digest")
+    summary = record["sampler"]
+    require(summary["overhead_ratio"] is None, "ratio must be a scalar")
+    require(summary["sample_count"] is None, "a boolean is not a sample count")
+    require(summary["jitter_ns"] is None, "jitter must be a statistics object")
+    require(summary["collect_duration_ns"] == {"median": None, "max": 0}, "keep only immediate median and max")
+    code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
+    require(code == 1 and "reproduced; qualified=False" in output, output)
+
+
 def foreign_manifest(_bundle: Path, run_dir: Path) -> None:
     other = {**agoge_manifest(), "metrics": {"telemetry": {"agoge_run_id": "another-run"}}}
     write_json(run_dir / "manifest.json", other)
@@ -663,6 +687,7 @@ CASES = (
     ("sampler_timing", in_tmp(check_sampler_timing)),
     ("nonfinite_sampler_budget", in_tmp(check_nonfinite_sampler_budget)),
     ("nonfinite_sampler_statistics", in_tmp(check_nonfinite_sampler_statistics)),
+    ("sampler_summary_shape", in_tmp(check_sampler_summary_shape)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
     ("verify_detects_tampering", in_tmp(check_verify_detects_tampering)),
