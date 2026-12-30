@@ -447,6 +447,12 @@ def check_counter_resets() -> None:
     require(sparse["rates_omitted_reason"] == "energy_window_mismatch", "preserve the energy window failure")
     require(sparse.get("joules_per_token_omitted_reason") == "tokens_accepted_reset", "also explain the token reset")
 
+    check_counter_reset_reports(baseline, token_reset, example_reset, combined)
+
+
+def check_counter_reset_reports(
+    baseline: dict[str, Any], token_reset: dict[str, Any], example_reset: dict[str, Any], combined: dict[str, Any]
+) -> None:
     for summary in (token_reset, combined):
         report = f0eff.write_report(None, summary)
         require("| tokens/s | n/a (`tokens_accepted_reset`) |" in report, "explain reset tokens/s in Markdown")
