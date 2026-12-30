@@ -15,6 +15,10 @@ def fmt_num(value: Any, unit: str = "", missing: str = "n/a") -> str:
     return str(value)
 
 
+def fmt_rate(value: Any, unit: str, reason: str | None) -> str:
+    return fmt_num(value, unit, missing=f"n/a (`{reason}`)" if reason else "n/a")
+
+
 def report_header(summary: dict[str, Any]) -> list[str]:
     run = summary["run"]
     return [
@@ -35,8 +39,8 @@ def report_throughput(summary: dict[str, Any]) -> list[str]:
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| tokens/s | {fmt_num(thr.get('tokens_per_s'), 'token/s')} |",
-        f"| examples/s | {fmt_num(thr.get('examples_per_s'), 'example/s')} |",
+        f"| tokens/s | {fmt_rate(thr.get('tokens_per_s'), 'token/s', thr.get('tokens_per_s_omitted_reason'))} |",
+        f"| examples/s | {fmt_rate(thr.get('examples_per_s'), 'example/s', thr.get('examples_per_s_omitted_reason'))} |",
         f"| run elapsed | {fmt_num(thr.get('elapsed_s'), 's')} |",
         f"| token counter elapsed | {fmt_num(thr.get('token_elapsed_s'), 's')} |",
         f"| example counter elapsed | {fmt_num(thr.get('example_elapsed_s'), 's')} |",
@@ -74,6 +78,7 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
     power = summary["power"]
     temp = summary["temperature_gpu"]
     energy = summary["energy"]
+    token_reason = energy.get("joules_per_token_omitted_reason") or summary["throughput"].get("tokens_per_s_omitted_reason")
     coverage_rows = []
     for unit in ("step", "token"):
         window = energy.get(f"{unit}_energy_window") or {}
@@ -100,7 +105,7 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
         f"| pairs integrated / long-gap / missing-power | {energy.get('pairs_integrated')} / {energy.get('pairs_skipped_long_gap')} / {energy.get('pairs_skipped_missing_power')} |",
         f"| approximate joules | {fmt_num(energy.get('approximate_joules'), 'J')} |",
         f"| approximate J/step | {fmt_num(energy.get('approximate_joules_per_step'), 'J/step')} |",
-        f"| approximate J/token | {fmt_num(energy.get('approximate_joules_per_token'), 'J/token')} |",
+        f"| approximate J/token | {fmt_rate(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
         *coverage_rows,
         "",
         "## Coverage",

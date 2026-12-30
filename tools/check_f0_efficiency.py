@@ -447,6 +447,17 @@ def check_counter_resets() -> None:
     require(sparse["rates_omitted_reason"] == "energy_window_mismatch", "preserve the energy window failure")
     require(sparse.get("joules_per_token_omitted_reason") == "tokens_accepted_reset", "also explain the token reset")
 
+    for summary in (token_reset, combined):
+        report = f0eff.write_report(None, summary)
+        require("| tokens/s | n/a (`tokens_accepted_reset`) |" in report, "explain reset tokens/s in Markdown")
+        require("| approximate J/token | n/a (`tokens_accepted_reset`) |" in report, "explain reset J/token")
+        require("| examples/s | 1.0 example/s |" in report, "keep the independent example rate")
+    report = f0eff.write_report(None, example_reset)
+    require("| examples/s | n/a (`examples_accepted_reset`) |" in report, "explain reset examples/s in Markdown")
+    require("| tokens/s | 50.0 token/s |" in report, "keep the independent token rate")
+    require("| approximate J/token | 2.0 J/token |" in report, "keep the independent token energy")
+    require("_reset" not in f0eff.write_report(None, baseline), "ordinary rates need no reset annotation")
+
 
 def check_agoge_profile_identity_and_bounds() -> None:
     from f0_efficiency_compare import load_profile_rows, profile_window_summaries
