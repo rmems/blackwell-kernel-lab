@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from f0_efficiency_numbers import ENERGY_WINDOW_MISMATCH
+
 
 def fmt_num(value: Any, unit: str = "", missing: str = "n/a") -> str:
     if value is None:
@@ -73,18 +75,37 @@ def report_vram(summary: dict[str, Any]) -> list[str]:
     ]
 
 
-def report_power_energy(summary: dict[str, Any]) -> list[str]:
-    cov = summary["coverage"]
-    power = summary["power"]
-    temp = summary["temperature_gpu"]
+def report_energy_rates(summary: dict[str, Any]) -> list[str]:
     energy = summary["energy"]
-    token_reason = energy.get("joules_per_token_omitted_reason") or summary["throughput"].get("tokens_per_s_omitted_reason")
+    shared_reason = energy.get("rates_omitted_reason")
+    window_reason = shared_reason if shared_reason == ENERGY_WINDOW_MISMATCH else None
+    token_reason = energy.get("joules_per_token_omitted_reason") or summary["throughput"].get(
+        "tokens_per_s_omitted_reason"
+    )
     coverage_rows = []
     for unit in ("step", "token"):
         window = energy.get(f"{unit}_energy_window") or {}
         integrated = fmt_num(window.get("integrated_span_s"))
         requested = fmt_num(window.get("window_s"))
-        coverage_rows.append(f"| {unit} integrated / window seconds | {integrated} / {requested} |")
+        coverage = f"{integrated} / {requested}"
+        if unit == "token" and window_reason and window.get("aligned") is False:
+            if token_reason:
+                coverage += f" (`{window_reason}`)"
+            else:
+                token_reason = window_reason
+        coverage_rows.append(f"| {unit} integrated / window seconds | {coverage} |")
+    return [
+        f"| approximate J/step | {fmt_rate(energy.get('approximate_joules_per_step'), 'J/step', window_reason)} |",
+        f"| approximate J/token | {fmt_rate(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
+        *coverage_rows,
+    ]
+
+
+def report_power_energy(summary: dict[str, Any]) -> list[str]:
+    cov = summary["coverage"]
+    power = summary["power"]
+    temp = summary["temperature_gpu"]
+    energy = summary["energy"]
     return [
         "## Power / thermal",
         "",
@@ -104,9 +125,7 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
         f"| max gap factor | {energy.get('max_gap_factor')} × cadence |",
         f"| pairs integrated / long-gap / missing-power | {energy.get('pairs_integrated')} / {energy.get('pairs_skipped_long_gap')} / {energy.get('pairs_skipped_missing_power')} |",
         f"| approximate joules | {fmt_num(energy.get('approximate_joules'), 'J')} |",
-        f"| approximate J/step | {fmt_num(energy.get('approximate_joules_per_step'), 'J/step')} |",
-        f"| approximate J/token | {fmt_rate(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
-        *coverage_rows,
+        *report_energy_rates(summary),
         "",
         "## Coverage",
         "",

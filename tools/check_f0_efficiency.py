@@ -125,6 +125,10 @@ def check_energy_skips_long_gap() -> None:
     require(energy["pairs_skipped_long_gap"] == 1, "expected one long-gap skip")
     require(energy["approximate_joules"] is None, "missing energy must not become 0 J")
     require(energy["approximate_joules_per_step"] is None, "J/step requires an integral")
+    report = f0eff.write_report(None, summary)
+    for unit in ("step", "token"):
+        require(f"| approximate J/{unit} | n/a (`energy_window_mismatch`) |" in report,
+                f"explain missing J/{unit} for sparse power without a reset")
     require("APPROXIMATE" in energy["note"], "caveat missing")
     require(summary["coverage"]["coverage_ratio"] is not None, "coverage_ratio required")
     close(summary["coverage"]["coverage_ratio"], 0.5, "2 observed / 4 expected")
@@ -383,7 +387,7 @@ def check_training_event_boundaries() -> None:
         close(rated["approximate_joules_per_token"], 2.5, "use token counter interval")
 
 
-def check_counter_resets() -> None:
+def counter_reset_streams() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     markers, samples = load_minicpm5()
     reset = (0, 100, 20, 150)
     tokens = (0, 50, 100, 150)
@@ -407,7 +411,11 @@ def check_counter_resets() -> None:
                           monotonic_ns=1_500_000_000, tokens_accepted=None)
         del lifecycle["examples_accepted"]
         rows.append(lifecycle)
+    return rows, grid
 
+
+def check_counter_resets() -> None:
+    rows, grid = counter_reset_streams()
     with tempfile.TemporaryDirectory() as tmp:
         marker_path, sample_path = Path(tmp) / "markers.jsonl", Path(tmp) / "samples.jsonl"
         marker_path.write_text("".join(json.dumps(row) + "\n" for row in reversed(rows)), encoding="utf-8")
@@ -453,6 +461,10 @@ def check_counter_resets() -> None:
 def check_counter_reset_reports(
     baseline: dict[str, Any], token_reset: dict[str, Any], example_reset: dict[str, Any], combined: dict[str, Any]
 ) -> None:
+    require("| approximate J/step | n/a (`energy_window_mismatch`) |" in f0eff.write_report(None, combined),
+            "explain the missing step energy alongside the token reset")
+    require("| approximate J/step | 100.0 J/step |" in f0eff.write_report(None, token_reset),
+            "a token reset alone preserves step energy")
     for summary in (token_reset, combined):
         report = f0eff.write_report(None, summary)
         require("| tokens/s | n/a (`tokens_accepted_reset`) |" in report, "explain reset tokens/s in Markdown")
@@ -463,6 +475,20 @@ def check_counter_reset_reports(
     require("| tokens/s | 50.0 token/s |" in report, "keep the independent token rate")
     require("| approximate J/token | 2.0 J/token |" in report, "keep the independent token energy")
     require("_reset" not in f0eff.write_report(None, baseline), "ordinary rates need no reset annotation")
+
+
+def check_token_window_reset() -> None:
+    rows, grid = counter_reset_streams()
+    markers = [row for row in rows if row["agoge_run_id"] == "token-reset"]
+    samples = [row for row in grid if row["agoge_run_id"] == "token-reset"]
+    # Power covers the final step at 3 s, but the last counter arrives at 5 s.
+    markers.append(clone(markers[0], event="train_end", global_step=3, monotonic_ns=5_000_000_000,
+                         tokens_accepted=200, examples_accepted=None))
+    summary = f0eff.summarize_run(markers, samples, max_gap_factor=3.0, profile_rows=[], train_fit_ref=None)
+    report = f0eff.write_report(None, summary)
+    require("| approximate J/step | 100.0 J/step |" in report, "step energy still has full coverage")
+    require("energy_window_mismatch" in report, "explain the short token energy window")
+    require("| approximate J/token | n/a (`tokens_accepted_reset`) |" in report, "retain the reset reason")
 
 
 def check_agoge_profile_identity_and_bounds() -> None:
@@ -609,6 +635,7 @@ CASES = (
     ("global_step_jump_denominator", check_global_step_jump_denominator),
     ("training_event_boundaries", check_training_event_boundaries),
     ("counter_resets", check_counter_resets),
+    ("token_window_reset", check_token_window_reset),
     ("agoge_profile_identity_and_bounds", check_agoge_profile_identity_and_bounds),
     ("duplicate_profile_window_refs", check_duplicate_profile_window_refs),
     ("train_fit_rejects_nan", check_train_fit_rejects_nan),
