@@ -36,8 +36,10 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 import summarize_f0_efficiency as f0eff
 from f0_clock import ClockError, check_clock_skew_record
-from f0_efficiency_numbers import SummaryError, coalesced_headroom_values
+from f0_efficiency_numbers import SummaryError, coalesced_headroom_values, sorted_samples
 from f0_efficiency_report import write_report
+from f0_gpu_sample import interval_ns
+from f0_sampler_support import make_overhead
 from host_cli import STDERR_DEVNULL, CalledProcessError, capture_git
 from nvml_schema import bind_samples
 
@@ -47,6 +49,8 @@ FULL_SHA = re.compile(r"[0-9a-f]{40}")
 DATASET_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 PROFILER_RATIO_REL_TOL = 1e-6
 SAMPLER_INPUTS = ("samples.jsonl", "capability.json", "clock-skew.json", "overhead.json")
+SAMPLER_TIMING_FIELDS = ("observed_interval_ns", "jitter_ns", "collect_duration_ns")
+SAMPLER_FIELDS = ("cadence_ms", "sample_count", *SAMPLER_TIMING_FIELDS, "overhead_ratio")
 AGOGE_INPUTS = {
     "agoge/agoge-markers.jsonl": "telemetry/agoge-markers.jsonl",
     "agoge/profile-window.json": "telemetry/profile-window.json",
@@ -249,10 +253,46 @@ def gate_profiler_overhead(inputs: Inputs) -> tuple[bool, str]:
     return True, detail
 
 
+def sampler_timings(samples: list[dict[str, Any]], cadence: int) -> list[dict[str, Any]]:
+    """Validate the recorded gaps and give make_overhead independently derived timings."""
+    timings = []
+    previous_ns = None
+    for index, sample in enumerate(sorted_samples(samples), start=1):
+        f0corr.require_positive_int(sample.get("cadence_ms"), f"sample {index}: invalid cadence_ms")
+        f0corr.require(sample["cadence_ms"] == cadence, f"sample {index}: inconsistent cadence_ms")
+        # make_overhead skips missing durations. Qualification requires every reading.
+        duration = sample.get("collect_duration_ns")
+        f0corr.require_nonneg_int(duration, f"sample {index}: invalid collect_duration_ns")
+        observed, jitter = interval_ns(sample["monotonic_ns"], previous_ns, cadence)
+        previous_ns = sample["monotonic_ns"]
+        timing = {"observed_interval_ns": observed, "jitter_ns": jitter}
+        for key, value in timing.items():
+            if key not in sample or type(sample[key]) is not type(value) or sample[key] != value:
+                raise f0corr.SchemaError(f"sample {index}: expected {key}={value} from monotonic timestamps")
+        timings.append({**timing, "collect_duration_ns": duration})
+    return timings
+
+
 def gate_sampler_overhead(inputs: Inputs) -> tuple[bool, str]:
-    overhead = inputs.overhead
-    detail = f"overhead_ok={overhead.get('overhead_ok')} ratio={overhead.get('overhead_ratio')}"
-    return overhead.get("overhead_ok") is True, detail
+    if not inputs.samples:
+        return False, "empty sample stream"
+    cadence = inputs.samples[0].get("cadence_ms")
+    try:
+        timings = sampler_timings(inputs.samples, cadence)
+        expected = make_overhead(inputs.run_id, cadence, timings)
+    except (f0corr.SchemaError, OverflowError) as error:
+        return False, str(error)
+
+    for key in (*SAMPLER_FIELDS, "overhead_budget_ratio", "overhead_budget_collect_ns", "overhead_ok"):
+        # Compare the producer's JSON values so a boolean cannot stand in for a numeric zero or one.
+        try:
+            recorded = canonical_json(inputs.overhead.get(key))
+        except ValueError:
+            return False, f"overhead.json {key} contains a non-finite value"
+        if recorded != canonical_json(expected[key]):
+            return False, f"overhead.json {key} disagrees with samples or budget: expected {expected[key]}"
+    detail = f"overhead_ok={expected['overhead_ok']} ratio={expected['overhead_ratio']}"
+    return expected["overhead_ok"] is True, detail
 
 
 def gate_headroom(inputs: Inputs) -> tuple[bool, str]:
@@ -351,9 +391,25 @@ def workload(inputs: Inputs) -> dict[str, Any]:
     return {"model_id": run["model_id"], "model_revision": run["model_revision"], "dataset": run["dataset"]}
 
 
+def sampler_reading(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int) or (isinstance(value, float) and math.isfinite(value)):
+        return value
+    return None
+
+
 def sampler_block(overhead: dict[str, Any]) -> dict[str, Any]:
-    keys = ("cadence_ms", "sample_count", "observed_interval_ns", "jitter_ns", "collect_duration_ns", "overhead_ratio")
-    return {key: overhead.get(key) for key in keys}
+    block: dict[str, Any] = {}
+    for key in SAMPLER_FIELDS:
+        value = overhead.get(key)
+        if key not in SAMPLER_TIMING_FIELDS:
+            block[key] = sampler_reading(value)
+        elif isinstance(value, dict):
+            block[key] = {stat: sampler_reading(value.get(stat)) for stat in ("median", "max")}
+        else:
+            block[key] = None
+    return block
 
 
 def build_record(inputs: Inputs, digests: dict[str, str], summary_text: str, checkout: dict[str, Any]) -> dict[str, Any]:
@@ -407,11 +463,12 @@ def assemble(sampler_dir: Path, agoge_run_dir: Path) -> int:
     inputs = load_inputs(sampler_dir)
     summary_text = canonical_json(inputs.summary)
     record = build_record(inputs, digests, summary_text, bkl_checkout())
+    record_text = canonical_json(record)
     if input_digests(sampler_dir) != digests:
         raise BundleError("inputs changed during assembly; stop sampling before assembling")
     publish_text(sampler_dir / "efficiency.json", summary_text)
     publish_text(sampler_dir / "efficiency.md", write_report(None, inputs.summary))
-    publish_text(sampler_dir / "bundle.json", canonical_json(record))
+    publish_text(sampler_dir / "bundle.json", record_text)
     print_gates(record["gates"])
     print(f"{sampler_dir / 'bundle.json'}: qualified={record['qualified']}")
     return 0 if record["qualified"] else 1

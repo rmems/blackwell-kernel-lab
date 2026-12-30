@@ -471,10 +471,6 @@ def exec_python(command: list[str]) -> None:
         os._exit(127)
 
 
-_CHILD_SIGNALS = (
-    signal.SIGPIPE, signal.SIGTTIN, signal.SIGTTOU, signal.SIGXFSZ, signal.SIGINT, signal.SIGTERM,
-)
-
 # python3 -c ignores SIGPIPE and SIGXFSZ. Reset again immediately before the trainer exec.
 TRAINER_LAUNCH = (
     "import os,signal,sys\n"
@@ -484,7 +480,8 @@ TRAINER_LAUNCH = (
 
 
 def reset_child_signals() -> None:
-    for signum in _CHILD_SIGNALS:
+    # Offline bundle verification imports make_overhead on hosts without POSIX signals.
+    for signum in (signal.SIGPIPE, signal.SIGTTIN, signal.SIGTTOU, signal.SIGXFSZ, signal.SIGINT, signal.SIGTERM):
         signal.signal(signum, signal.SIG_DFL)
 
 
