@@ -589,7 +589,12 @@ def energy_rates(
     energy["token_count_for_energy"] = throughput.get("tokens_accepted_delta")
     energy["step_energy_window"] = step_window
     energy["token_energy_window"] = token_window
-    energy["rates_omitted_reason"] = throughput.get("tokens_per_s_omitted_reason") if aligned else ENERGY_WINDOW_MISMATCH
+    token_reason = throughput.get("tokens_per_s_omitted_reason")
+    energy["rates_omitted_reason"] = token_reason if aligned else ENERGY_WINDOW_MISMATCH
+    if not aligned and token_reason is not None:
+        energy["joules_per_token_omitted_reason"] = token_reason
+    else:
+        energy.pop("joules_per_token_omitted_reason", None)
     return energy
 
 

@@ -415,6 +415,9 @@ def check_counter_resets() -> None:
         baseline = f0eff.summarize_paths(marker_path, sample_path, run_id="monotone")
         token_reset = f0eff.summarize_paths(marker_path, sample_path, run_id="token-reset")
         example_reset = f0eff.summarize_paths(marker_path, sample_path, run_id="example-reset")
+        # A single power reading cannot cover the three-second counter window.
+        sample_path.write_text(json.dumps(grid[0]) + "\n", encoding="utf-8")
+        combined = f0eff.summarize_paths(marker_path, sample_path, run_id="token-reset")
 
     close(baseline["throughput"]["tokens_per_s"], 50.0, "monotone tokens in a separate run")
     close(baseline["throughput"]["examples_per_s"], 1.0, "equal readings are allowed")
@@ -435,7 +438,14 @@ def check_counter_resets() -> None:
     require(energy["token_count_for_energy"] is None, "discard the reset denominator")
     require(energy["token_energy_window"] == baseline["energy"]["token_energy_window"], "retain measured energy")
     require(energy["rates_omitted_reason"] == "tokens_accepted_reset", "explain missing J/token")
+    require("joules_per_token_omitted_reason" not in energy, "a reset alone needs only the existing reason")
     require(example_reset["energy"] == baseline["energy"], "example reset leaves all energy metrics intact")
+    require(combined["throughput"] == token_reset["throughput"], "sparse power must not alter throughput")
+    sparse = combined["energy"]
+    require(sparse["approximate_joules_per_step"] is None, "sparse power cannot yield J/step")
+    require(sparse["approximate_joules_per_token"] is None, "reset and sparse power cannot yield J/token")
+    require(sparse["rates_omitted_reason"] == "energy_window_mismatch", "preserve the energy window failure")
+    require(sparse.get("joules_per_token_omitted_reason") == "tokens_accepted_reset", "also explain the token reset")
 
 
 def check_agoge_profile_identity_and_bounds() -> None:
