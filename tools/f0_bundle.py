@@ -352,33 +352,57 @@ def input_digests(bundle_dir: Path) -> dict[str, str]:
     return {name: sha256_file(bundle_dir / name) for name in names if (bundle_dir / name).is_file()}
 
 
-def copy_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path) -> None:
+def stage_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path, staging: Path) -> None:
     for name, relative in AGOGE_INPUTS.items():
         source = agoge_run_dir / relative
         target = bundle_dir / name
         if not source.is_file():
             if target.exists():
                 raise BundleError(f"{target}: source disappeared; recorded inputs are immutable")
+            if name == MARKERS:
+                raise BundleError(f"{agoge_run_dir}: no {relative}")
             continue
-        if target.is_file():
-            if sha256_file(target) != sha256_file(source):
-                raise BundleError(f"{target} already holds different bytes; recorded inputs are immutable")
-            continue
-        install_input(source, target)
-
-
-def install_input(source: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as temp:
-        staged = Path(temp.name)
-    try:
+        staged = staging / name
         shutil.copyfile(source, staged)
+        if target.is_file() and sha256_file(target) != sha256_file(staged):
+            raise BundleError(f"{target} already holds different bytes; recorded inputs are immutable")
+
+
+def validate_staged_inputs(staging: Path, agoge_run_dir: Path, bundle_dir: Path) -> None:
+    try:
+        markers = f0corr.load_jsonl(staging / MARKERS)
+    except (f0corr.SchemaError, UnicodeError) as error:
+        raise BundleError(f"{agoge_run_dir / AGOGE_INPUTS[MARKERS]}: {error}") from error
+    samples = f0corr.load_jsonl(bundle_dir / "samples.jsonl")
+    f0eff.resolve_run_id(markers, samples, None)
+    for name in (WINDOW, MANIFEST):
+        try:
+            load_optional_object(staging / name)
+        except BundleError as error:
+            raise BundleError(f"{agoge_run_dir / AGOGE_INPUTS[name]}: {error}") from error
+
+
+def copy_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path) -> None:
+    # Validate the entire snapshot before linking any immutable input. Agoge
+    # may reset its source files while the copy is in progress.
+    with tempfile.TemporaryDirectory(dir=bundle_dir) as temp:
+        staging = Path(temp)
+        (staging / MARKERS).parent.mkdir()
+        stage_agoge_inputs(agoge_run_dir, bundle_dir, staging)
+        validate_staged_inputs(staging, agoge_run_dir, bundle_dir)
+        (bundle_dir / MARKERS).parent.mkdir(exist_ok=True)
+        for name in AGOGE_INPUTS:
+            staged = staging / name
+            if staged.is_file():
+                install_input(staged, bundle_dir / name)
+
+
+def install_input(staged: Path, target: Path) -> None:
+    try:
         os.link(staged, target)
     except FileExistsError:
         if sha256_file(target) != sha256_file(staged):
             raise BundleError(f"{target}: another assembly recorded different bytes")
-    finally:
-        staged.unlink(missing_ok=True)
 
 
 def bkl_checkout() -> dict[str, Any]:
@@ -452,24 +476,15 @@ def publish_text(path: Path, text: str) -> None:
 
 
 def assemble(sampler_dir: Path, agoge_run_dir: Path) -> int:
-    if not (agoge_run_dir / AGOGE_INPUTS[MARKERS]).is_file():
-        raise BundleError(f"{agoge_run_dir}: no {AGOGE_INPUTS[MARKERS]}")
     previous = load_optional_object(sampler_dir / "bundle.json")
     if previous is not None:
         current = input_digests(sampler_dir)
         for name, digest in previous["inputs"].items():
             if current.get(name) != digest:
                 raise BundleError(f"{name} changed; recorded inputs are immutable")
-    markers = f0corr.load_jsonl(agoge_run_dir / AGOGE_INPUTS[MARKERS])
-    samples = f0corr.load_jsonl(sampler_dir / "samples.jsonl")
-    f0eff.resolve_run_id(markers, samples, None)
-    # Reject malformed evidence before installing immutable copies. load_inputs
-    # checks the recorded bytes again in case the source changed during copying.
     for name in SAMPLER_INPUTS:
         if name.endswith(".json"):
             load_object(sampler_dir / name)
-    for name in (WINDOW, MANIFEST):
-        load_optional_object(agoge_run_dir / AGOGE_INPUTS[name])
     copy_agoge_inputs(agoge_run_dir, sampler_dir)
     digests = input_digests(sampler_dir)
     inputs = load_inputs(sampler_dir)

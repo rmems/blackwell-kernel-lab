@@ -21,6 +21,7 @@ from dataclasses import replace
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -513,19 +514,43 @@ def check_strict_evidence(tmp: Path) -> None:
         before = {item: item.read_bytes() for item in bundle_dir.iterdir()}
         code, output = assemble(bundle_dir, run_dir)
         require(code == 1 and str(path) in output and reason in output, output)
-        errors = io.StringIO()
-        with contextlib.redirect_stderr(errors):
-            code = f0eff.main(argv)
-        output = errors.getvalue()
-        require(code == 1 and str(path) in output and reason in output, output)
+        require_summary_rejection(argv, path, reason)
         require(set(bundle_dir.iterdir()) == set(before), f"partial output for {fragment}")
         require(all(item.read_bytes() == data for item, data in before.items()), "input changed")
     path.write_bytes(original)
+
+
+def require_summary_rejection(argv: list[str], path: Path, reason: str) -> None:
+    errors = io.StringIO()
+    with contextlib.redirect_stderr(errors):
+        code = f0eff.main(argv)
+    output = errors.getvalue()
+    require(code == 1 and str(path) in output and reason in output, output)
+
+
+def check_source_change_during_copy(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    before = set(bundle_dir.iterdir())
     manifest = run_dir / "manifest.json"
-    manifest.write_text('{"nested":{"status":0,"status":1}}', encoding="utf-8")
+    original = manifest.read_bytes()
+    copyfile = f0_bundle.shutil.copyfile
+
+    def change_then_copy(source: Path, staged: Path) -> None:
+        if source == manifest:
+            source.write_text('{"nested":{"status":0,"status":1}}', encoding="utf-8")
+        copyfile(source, staged)
+        # The source is valid again by the time the staged bytes are checked.
+        if source == manifest:
+            source.write_bytes(original)
+
+    with patch.object(f0_bundle.shutil, "copyfile", change_then_copy):
+        code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and "duplicate JSON key" in output, output)
+    require(set(bundle_dir.iterdir()) == before, "invalid staged manifest left partial evidence")
+    require(str(manifest) in output, output)
     code, output = assemble(bundle_dir, run_dir)
-    require(code == 1 and str(manifest) in output and "duplicate JSON key" in output, output)
-    require(not (bundle_dir / "agoge").exists(), "invalid manifest must not be installed")
+    require(code == 0, f"corrected source must qualify on retry: {output}")
+    require((bundle_dir / f0_bundle.MANIFEST).read_bytes() == original, "wrong manifest installed")
 
 
 def check_sampler_summary_shape(tmp: Path) -> None:
@@ -693,6 +718,7 @@ CASES = (
     ("sampler_overhead", in_tmp(check_sampler_overhead)),
     ("sampler_timing", in_tmp(check_sampler_timing)),
     ("strict_evidence", in_tmp(check_strict_evidence)),
+    ("source_change_during_copy", in_tmp(check_source_change_during_copy)),
     ("sampler_summary_shape", in_tmp(check_sampler_summary_shape)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
