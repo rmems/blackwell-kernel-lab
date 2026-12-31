@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from f0_efficiency_numbers import ENERGY_WINDOW_MISMATCH
+
 
 def fmt_num(value: Any, unit: str = "", missing: str = "n/a") -> str:
     if value is None:
@@ -13,6 +15,10 @@ def fmt_num(value: Any, unit: str = "", missing: str = "n/a") -> str:
     if unit:
         return f"{value} {unit}"
     return str(value)
+
+
+def fmt_metric(value: Any, unit: str, reason: str | None) -> str:
+    return fmt_num(value, unit, missing=f"n/a (`{reason}`)" if reason else "n/a")
 
 
 def report_header(summary: dict[str, Any]) -> list[str]:
@@ -30,17 +36,18 @@ def report_header(summary: dict[str, Any]) -> list[str]:
 def report_throughput(summary: dict[str, Any]) -> list[str]:
     thr = summary["throughput"]
     step = summary["step_time"]
+    token_reason = thr.get("tokens_per_s_omitted_reason")
     return [
         "## Throughput (Agoge counters + monotonic_ns)",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| tokens/s | {fmt_num(thr.get('tokens_per_s'), 'token/s')} |",
-        f"| examples/s | {fmt_num(thr.get('examples_per_s'), 'example/s')} |",
+        f"| tokens/s | {fmt_metric(thr.get('tokens_per_s'), 'token/s', token_reason)} |",
+        f"| examples/s | {fmt_metric(thr.get('examples_per_s'), 'example/s', thr.get('examples_per_s_omitted_reason'))} |",
         f"| run elapsed | {fmt_num(thr.get('elapsed_s'), 's')} |",
         f"| token counter elapsed | {fmt_num(thr.get('token_elapsed_s'), 's')} |",
         f"| example counter elapsed | {fmt_num(thr.get('example_elapsed_s'), 's')} |",
-        f"| tokens delta | {fmt_num(thr.get('tokens_accepted_delta'))} |",
+        f"| tokens delta | {fmt_metric(thr.get('tokens_accepted_delta'), '', token_reason)} |",
         f"| step-time n / mean / stdev | {step['count']} / {fmt_num(step.get('mean'), 's')} / {fmt_num(step.get('stdev'), 's')} |",
         "",
         "Tokens/s and step-time are **not** inferred from GPU utilization.",
@@ -69,17 +76,39 @@ def report_vram(summary: dict[str, Any]) -> list[str]:
     ]
 
 
+def energy_coverage_row(unit: str, window: dict[str, Any] | None, reason: str | None = None) -> str:
+    window = window or {}
+    coverage = f"{fmt_num(window.get('integrated_span_s'))} / {fmt_num(window.get('window_s'))}"
+    if reason:
+        coverage += f" (`{reason}`)"
+    return f"| {unit} integrated / window seconds | {coverage} |"
+
+
+def report_energy_rates(summary: dict[str, Any]) -> list[str]:
+    energy = summary["energy"]
+    shared_reason = energy.get("rates_omitted_reason")
+    window_reason = shared_reason if shared_reason == ENERGY_WINDOW_MISMATCH else None
+    token_reason = energy.get("joules_per_token_omitted_reason") or summary["throughput"].get(
+        "tokens_per_s_omitted_reason"
+    )
+    token_window = energy.get("token_energy_window") or {}
+    token_mismatch = window_reason if token_window.get("aligned") is False else None
+    # When a reset explains J/token, show the independent mismatch on its coverage row.
+    coverage_reason = token_mismatch if token_reason else None
+    token_reason = token_reason or token_mismatch
+    return [
+        f"| approximate J/step | {fmt_metric(energy.get('approximate_joules_per_step'), 'J/step', window_reason)} |",
+        f"| approximate J/token | {fmt_metric(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
+        energy_coverage_row("step", energy.get("step_energy_window")),
+        energy_coverage_row("token", token_window, coverage_reason),
+    ]
+
+
 def report_power_energy(summary: dict[str, Any]) -> list[str]:
     cov = summary["coverage"]
     power = summary["power"]
     temp = summary["temperature_gpu"]
     energy = summary["energy"]
-    coverage_rows = []
-    for unit in ("step", "token"):
-        window = energy.get(f"{unit}_energy_window") or {}
-        integrated = fmt_num(window.get("integrated_span_s"))
-        requested = fmt_num(window.get("window_s"))
-        coverage_rows.append(f"| {unit} integrated / window seconds | {integrated} / {requested} |")
     return [
         "## Power / thermal",
         "",
@@ -99,9 +128,7 @@ def report_power_energy(summary: dict[str, Any]) -> list[str]:
         f"| max gap factor | {energy.get('max_gap_factor')} × cadence |",
         f"| pairs integrated / long-gap / missing-power | {energy.get('pairs_integrated')} / {energy.get('pairs_skipped_long_gap')} / {energy.get('pairs_skipped_missing_power')} |",
         f"| approximate joules | {fmt_num(energy.get('approximate_joules'), 'J')} |",
-        f"| approximate J/step | {fmt_num(energy.get('approximate_joules_per_step'), 'J/step')} |",
-        f"| approximate J/token | {fmt_num(energy.get('approximate_joules_per_token'), 'J/token')} |",
-        *coverage_rows,
+        *report_energy_rates(summary),
         "",
         "## Coverage",
         "",

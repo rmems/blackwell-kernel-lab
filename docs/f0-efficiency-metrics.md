@@ -54,7 +54,7 @@ summed). Extrema and means use **ok samples only**.
 
 | Metric | Rule |
 |---|---|
-| tokens/s | `(tokens_last − tokens_first) / ((t_last − t_first)/1e9)` between the first and last Agoge markers that carry the counter, sorted by `monotonic_ns`. Lifecycle markers may hold null. Requires two such markers, `tokens_last ≥ tokens_first`, and `Δt > 0`. |
+| tokens/s | `(tokens_last − tokens_first) / ((t_last − t_first)/1e9)` between the first and last Agoge markers that carry the counter, sorted by `monotonic_ns`. Skip absent and null readings. Require two or more readings, positive elapsed time, and no decrease between successive readings in the selected run. |
 | examples/s | Same with `examples_accepted`. |
 | Agoge-reported `throughput_tokens_per_s` | Copied from the last marker if present. **Not** the derived tokens/s. |
 | step-time | Per optimizer step: `(Δmonotonic_ns / 1e9) / (global_step_{i+1} − global_step_i)` for consecutive step boundaries whose `global_step` **increases**. When the stream has `step_end` events, the boundaries are `train_start` and `step_end` only, because Agoge emits `step_begin(N+1)` right after `step_end(N)` and that gap is not a step. Otherwise every marker is a boundary. Report count, min, max, mean, sample variance, stdev. Variance/stdev are `null` when `n < 2`. |
@@ -67,6 +67,15 @@ summed). Extrema and means use **ok samples only**.
 | avg / peak board power | mean / max of ok `power` |
 | peak GPU temperature | max of ok `temperature_gpu` |
 | avg GPU / memory util by phase | join samples to the latest marker (`f0-correlation-schema.md`); group by `marker.phase`; mean of ok util in that group. Unjoined samples are **not** assigned a guessed phase. |
+
+A decrease invalidates that counter's delta and rate even if the final
+reading exceeds the first. JSON records `tokens_accepted_reset` or
+`examples_accepted_reset` in the corresponding `*_per_s_omitted_reason`.
+Markdown shows the reason beside the unavailable rate. Fewer than two
+readings produce plain `n/a`. A token reset also invalidates J/token.
+If power coverage fails too, `energy.rates_omitted_reason` retains
+`energy_window_mismatch` and `energy.joules_per_token_omitted_reason`
+records the token reset.
 
 Peak VRAM / min headroom in a summary **must** equal those extrema on the
 underlying ok samples (integer MiB in the fixtures). That is the aggregation
