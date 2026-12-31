@@ -14,6 +14,8 @@ import json
 import math
 import sys
 import tempfile
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from typing import Any
 
@@ -477,6 +479,41 @@ def check_counter_reset_reports(
     require("_reset" not in f0eff.write_report(None, baseline), "ordinary rates need no reset annotation")
 
 
+def check_counter_cli_reports() -> None:
+    """Contrast a reset and an insufficient counter in the same pair of output files."""
+    rows, grid = counter_reset_streams()
+    for run_id, reset, missing in (("token-reset", "tokens", "examples"), ("example-reset", "examples", "tokens")):
+        markers = [row for row in rows if row["agoge_run_id"] == run_id]
+        for row in markers:
+            if row["monotonic_ns"] > 0:
+                row.pop(f"{missing}_accepted", None)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            marker_path, sample_path = root / "markers.jsonl", root / "samples.jsonl"
+            marker_path.write_text("".join(json.dumps(row) + "\n" for row in markers), encoding="utf-8")
+            sample_path.write_text("".join(json.dumps(row) + "\n" for row in grid), encoding="utf-8")
+            out, report = root / "efficiency.json", root / "efficiency.md"
+            argv = ["summarize_f0_efficiency.py", "--markers", str(marker_path), "--samples", str(sample_path),
+                    "--run-id", run_id, "--out", str(out), "--report", str(report)]
+            with redirect_stdout(StringIO()):
+                require(f0eff.main(argv) == 0, f"CLI failed for {run_id}")
+            summary = json.loads(out.read_text())
+            markdown = report.read_text()
+
+        thr = summary["throughput"]
+        reason = thr[f"{reset}_per_s_omitted_reason"]
+        require(reason == f"{reset}_accepted_reset", "identify the reset counter")
+        require(thr.get(f"{missing}_per_s_omitted_reason") is None, "one reading is not a reset")
+        require(thr[f"{reset}_per_s"] is None and thr[f"{missing}_per_s"] is None, "both rates unavailable")
+        require(f"| {reset}/s | n/a (`{reason}`) |" in markdown, "render the JSON reset reason")
+        require(f"| {missing}/s | n/a |" in markdown, "leave insufficient readings unannotated")
+        token_value = f"n/a (`{reason}`)" if reset == "tokens" else "n/a"
+        require(thr["tokens_accepted_delta"] is None, "no usable token delta")
+        require(summary["energy"]["approximate_joules_per_token"] is None, "no token denominator")
+        for label in ("tokens delta", "approximate J/token"):
+            require(f"| {label} | {token_value} |" in markdown, f"{run_id}: wrong omission for {label}")
+
+
 def check_token_window_reset() -> None:
     rows, grid = counter_reset_streams()
     markers = [row for row in rows if row["agoge_run_id"] == "token-reset"]
@@ -635,6 +672,7 @@ CASES = (
     ("global_step_jump_denominator", check_global_step_jump_denominator),
     ("training_event_boundaries", check_training_event_boundaries),
     ("counter_resets", check_counter_resets),
+    ("counter_cli_reports", check_counter_cli_reports),
     ("token_window_reset", check_token_window_reset),
     ("agoge_profile_identity_and_bounds", check_agoge_profile_identity_and_bounds),
     ("duplicate_profile_window_refs", check_duplicate_profile_window_refs),

@@ -17,7 +17,7 @@ def fmt_num(value: Any, unit: str = "", missing: str = "n/a") -> str:
     return str(value)
 
 
-def fmt_rate(value: Any, unit: str, reason: str | None) -> str:
+def fmt_metric(value: Any, unit: str, reason: str | None) -> str:
     return fmt_num(value, unit, missing=f"n/a (`{reason}`)" if reason else "n/a")
 
 
@@ -36,17 +36,18 @@ def report_header(summary: dict[str, Any]) -> list[str]:
 def report_throughput(summary: dict[str, Any]) -> list[str]:
     thr = summary["throughput"]
     step = summary["step_time"]
+    token_reason = thr.get("tokens_per_s_omitted_reason")
     return [
         "## Throughput (Agoge counters + monotonic_ns)",
         "",
         "| Metric | Value |",
         "|---|---|",
-        f"| tokens/s | {fmt_rate(thr.get('tokens_per_s'), 'token/s', thr.get('tokens_per_s_omitted_reason'))} |",
-        f"| examples/s | {fmt_rate(thr.get('examples_per_s'), 'example/s', thr.get('examples_per_s_omitted_reason'))} |",
+        f"| tokens/s | {fmt_metric(thr.get('tokens_per_s'), 'token/s', token_reason)} |",
+        f"| examples/s | {fmt_metric(thr.get('examples_per_s'), 'example/s', thr.get('examples_per_s_omitted_reason'))} |",
         f"| run elapsed | {fmt_num(thr.get('elapsed_s'), 's')} |",
         f"| token counter elapsed | {fmt_num(thr.get('token_elapsed_s'), 's')} |",
         f"| example counter elapsed | {fmt_num(thr.get('example_elapsed_s'), 's')} |",
-        f"| tokens delta | {fmt_num(thr.get('tokens_accepted_delta'))} |",
+        f"| tokens delta | {fmt_metric(thr.get('tokens_accepted_delta'), '', token_reason)} |",
         f"| step-time n / mean / stdev | {step['count']} / {fmt_num(step.get('mean'), 's')} / {fmt_num(step.get('stdev'), 's')} |",
         "",
         "Tokens/s and step-time are **not** inferred from GPU utilization.",
@@ -96,8 +97,8 @@ def report_energy_rates(summary: dict[str, Any]) -> list[str]:
     coverage_reason = token_mismatch if token_reason else None
     token_reason = token_reason or token_mismatch
     return [
-        f"| approximate J/step | {fmt_rate(energy.get('approximate_joules_per_step'), 'J/step', window_reason)} |",
-        f"| approximate J/token | {fmt_rate(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
+        f"| approximate J/step | {fmt_metric(energy.get('approximate_joules_per_step'), 'J/step', window_reason)} |",
+        f"| approximate J/token | {fmt_metric(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
         energy_coverage_row("step", energy.get("step_energy_window")),
         energy_coverage_row("token", token_window, coverage_reason),
     ]
