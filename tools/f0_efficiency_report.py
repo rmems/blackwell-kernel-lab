@@ -75,6 +75,14 @@ def report_vram(summary: dict[str, Any]) -> list[str]:
     ]
 
 
+def energy_coverage_row(unit: str, window: dict[str, Any] | None, reason: str | None = None) -> str:
+    window = window or {}
+    coverage = f"{fmt_num(window.get('integrated_span_s'))} / {fmt_num(window.get('window_s'))}"
+    if reason:
+        coverage += f" (`{reason}`)"
+    return f"| {unit} integrated / window seconds | {coverage} |"
+
+
 def report_energy_rates(summary: dict[str, Any]) -> list[str]:
     energy = summary["energy"]
     shared_reason = energy.get("rates_omitted_reason")
@@ -82,22 +90,16 @@ def report_energy_rates(summary: dict[str, Any]) -> list[str]:
     token_reason = energy.get("joules_per_token_omitted_reason") or summary["throughput"].get(
         "tokens_per_s_omitted_reason"
     )
-    coverage_rows = []
-    for unit in ("step", "token"):
-        window = energy.get(f"{unit}_energy_window") or {}
-        integrated = fmt_num(window.get("integrated_span_s"))
-        requested = fmt_num(window.get("window_s"))
-        coverage = f"{integrated} / {requested}"
-        if unit == "token" and window_reason and window.get("aligned") is False:
-            if token_reason:
-                coverage += f" (`{window_reason}`)"
-            else:
-                token_reason = window_reason
-        coverage_rows.append(f"| {unit} integrated / window seconds | {coverage} |")
+    token_window = energy.get("token_energy_window") or {}
+    token_mismatch = window_reason if token_window.get("aligned") is False else None
+    # When a reset explains J/token, show the independent mismatch on its coverage row.
+    coverage_reason = token_mismatch if token_reason else None
+    token_reason = token_reason or token_mismatch
     return [
         f"| approximate J/step | {fmt_rate(energy.get('approximate_joules_per_step'), 'J/step', window_reason)} |",
         f"| approximate J/token | {fmt_rate(energy.get('approximate_joules_per_token'), 'J/token', token_reason)} |",
-        *coverage_rows,
+        energy_coverage_row("step", energy.get("step_energy_window")),
+        energy_coverage_row("token", token_window, coverage_reason),
     ]
 
 
