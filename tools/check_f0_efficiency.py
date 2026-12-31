@@ -479,27 +479,32 @@ def check_counter_reset_reports(
     require("_reset" not in f0eff.write_report(None, baseline), "ordinary rates need no reset annotation")
 
 
+def run_counter_cli(run_id: str, missing: str) -> tuple[dict[str, Any], str]:
+    """Keep only the initial reading of the counter that does not reset."""
+    rows, grid = counter_reset_streams()
+    markers = [row for row in rows if row["agoge_run_id"] == run_id]
+    for row in markers:
+        if row["monotonic_ns"] > 0:
+            row.pop(f"{missing}_accepted", None)
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        marker_path, sample_path = root / "markers.jsonl", root / "samples.jsonl"
+        marker_path.write_text("".join(json.dumps(row) + "\n" for row in markers), encoding="utf-8")
+        sample_path.write_text("".join(json.dumps(row) + "\n" for row in grid), encoding="utf-8")
+        out, report = root / "efficiency.json", root / "efficiency.md"
+        argv = ["summarize_f0_efficiency.py", "--markers", str(marker_path), "--samples", str(sample_path),
+                "--run-id", run_id, "--out", str(out), "--report", str(report)]
+        with redirect_stdout(StringIO()):
+            require(f0eff.main(argv) == 0, f"CLI failed for {run_id}")
+        summary = json.loads(out.read_text())
+        markdown = report.read_text()
+    return summary, markdown
+
+
 def check_counter_cli_reports() -> None:
     """Contrast a reset and an insufficient counter in the same pair of output files."""
-    rows, grid = counter_reset_streams()
     for run_id, reset, missing in (("token-reset", "tokens", "examples"), ("example-reset", "examples", "tokens")):
-        markers = [row for row in rows if row["agoge_run_id"] == run_id]
-        for row in markers:
-            if row["monotonic_ns"] > 0:
-                row.pop(f"{missing}_accepted", None)
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            marker_path, sample_path = root / "markers.jsonl", root / "samples.jsonl"
-            marker_path.write_text("".join(json.dumps(row) + "\n" for row in markers), encoding="utf-8")
-            sample_path.write_text("".join(json.dumps(row) + "\n" for row in grid), encoding="utf-8")
-            out, report = root / "efficiency.json", root / "efficiency.md"
-            argv = ["summarize_f0_efficiency.py", "--markers", str(marker_path), "--samples", str(sample_path),
-                    "--run-id", run_id, "--out", str(out), "--report", str(report)]
-            with redirect_stdout(StringIO()):
-                require(f0eff.main(argv) == 0, f"CLI failed for {run_id}")
-            summary = json.loads(out.read_text())
-            markdown = report.read_text()
-
+        summary, markdown = run_counter_cli(run_id, missing)
         thr = summary["throughput"]
         reason = thr[f"{reset}_per_s_omitted_reason"]
         require(reason == f"{reset}_accepted_reset", "identify the reset counter")
