@@ -48,8 +48,11 @@ FIXTURE_IDLE_MONOTONIC_NS = 1_500_000_000
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
+    return parse_jsonl(path, path.read_text(encoding="utf-8"))
+
+
+def parse_jsonl(path: Path, text: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    text = path.read_text(encoding="utf-8")
     for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped:

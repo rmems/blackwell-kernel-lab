@@ -692,14 +692,20 @@ def check_compact_jsonl_still_loads(tmp: Path) -> None:
     path = tmp / "two.jsonl"
     write_jsonl(path, [{"profile_window_ref": "a"}, {"profile_window_ref": "b"}])
     require(len(load_profile_rows(path)) == 2, "multi-row compact JSONL")
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(r'{"nested":{"status":1,"\u0073tatus":0}}' + "\n")
-    try:
-        load_profile_rows(path)
-    except f0corr.SchemaError as error:
-        require(f"{path}:3:" in str(error) and "duplicate JSON key" in str(error), str(error))
-    else:
-        raise AssertionError("JSONL fallback accepted duplicate keys")
+    valid = path.read_text(encoding="utf-8")
+    duplicate = r'{"nested":{"status":1,"\u0073tatus":0}}' + "\n"
+    for text, line, reason in (
+        (duplicate + valid, 1, "duplicate JSON key"),
+        ('{"v":1e999}\n' + valid, 1, "non-finite JSON number"),
+        (valid + duplicate, 3, "duplicate JSON key"),
+    ):
+        path.write_text(text, encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0corr.SchemaError as error:
+            require(f"{path}:{line}:" in str(error) and reason in str(error), str(error))
+        else:
+            raise AssertionError(f"JSONL accepted invalid row {line}")
     write_json(tmp / "one.json", profile_window({"timestamp_utc": "2026-09-14T18:00:00Z", "monotonic_ns": 0}))
     require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
 
