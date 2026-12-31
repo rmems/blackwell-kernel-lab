@@ -8,24 +8,26 @@ from pathlib import Path
 from typing import Any
 
 import check_f0_correlation as f0corr
-from f0_agoge_window import INTERVAL_NOTE, compact_agoge_window, is_agoge_window, sample_in_window
+from f0_agoge_window import (
+    INTERVAL_NOTE,
+    compact_agoge_window,
+    is_agoge_window,
+    sample_in_window,
+)
 from f0_efficiency_numbers import (
     TRAIN_FIT_SOT,
     VRAM_AGREE_MIB,
     SummaryError,
     collect_ok_values,
     comparable_float,
+    elapsed_s,
     mean_or_none,
     missing_total,
     r6,
     sorted_samples,
     unique_run_ids,
-    elapsed_s,
 )
-
-
-def _reject_nonfinite_json(token: str) -> None:
-    raise SummaryError(f"non-finite JSON number {token!r} is not allowed")
+from f0_json import decode_object
 
 
 def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
@@ -33,24 +35,20 @@ def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
     if path is None:
         return []
     try:
-        obj = json.loads(path.read_text(encoding="utf-8"), parse_constant=_reject_nonfinite_json)
+        return [decode_object(path.read_text(encoding="utf-8"))]
     except json.JSONDecodeError:
         return f0corr.load_jsonl(path)
-    if not isinstance(obj, dict):
-        raise SummaryError(f"{path}: expected a JSON object or JSONL")
-    return [obj]
+    except ValueError as error:
+        raise SummaryError(f"{path}: {error}") from error
 
 
 def load_optional_json(path: Path | None) -> dict[str, Any] | None:
     if path is None:
         return None
     try:
-        obj = json.loads(path.read_text(), parse_constant=_reject_nonfinite_json)
-    except json.JSONDecodeError as error:
+        return decode_object(path.read_text(encoding="utf-8"))
+    except ValueError as error:
         raise SummaryError(f"{path}: {error}") from error
-    if not isinstance(obj, dict):
-        raise SummaryError(f"{path}: expected a JSON object")
-    return obj
 
 
 def selected_host_gpu(

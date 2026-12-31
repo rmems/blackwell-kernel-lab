@@ -15,14 +15,14 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import math
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import math
-
 import f0_clock
+from f0_json import decode_object
 from f0_measurements import (
     MARKER,
     PERCENT_FIELDS,
@@ -47,23 +47,17 @@ from f0_measurements import (
 FIXTURE_IDLE_MONOTONIC_NS = 1_500_000_000
 
 
-def _reject_nonfinite_json(token: str) -> None:
-    raise SchemaError(f"non-finite JSON number {token!r} is not allowed")
-
-
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    text = path.read_text()
+    text = path.read_text(encoding="utf-8")
     for line_no, line in enumerate(text.splitlines(), start=1):
         stripped = line.strip()
         if not stripped:
             continue
         try:
-            obj = json.loads(stripped, parse_constant=_reject_nonfinite_json)
-        except json.JSONDecodeError as error:
+            rows.append(decode_object(stripped))
+        except ValueError as error:
             raise SchemaError(f"{path}:{line_no}: {error}") from error
-        require(isinstance(obj, dict), f"{path}:{line_no}: expected object")
-        rows.append(obj)
     require(rows, f"{path}: no records")
     return rows
 
@@ -401,8 +395,10 @@ def check_derived_skew(rec: dict[str, Any], derived: dict[str, Any]) -> None:
 
 
 def check_clock_skew_fixture(path: Path, derived: dict[str, Any]) -> None:
-    rec = json.loads(path.read_text())
-    require(isinstance(rec, dict), f"{path}: expected object")
+    try:
+        rec = decode_object(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise SchemaError(f"{path}: {error}") from error
     f0_clock.check_clock_skew_record(rec)
     recomputed = f0_clock.calibrate(
         rec["observations"],

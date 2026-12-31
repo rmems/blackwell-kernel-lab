@@ -294,6 +294,13 @@ Run `python3 tools/check_f0_bundle.py` for the CPU tests. The harness uses NVML
 fakes and a synthetic Agoge stream. Its `profiler_overhead_ratio` case varies
 the step means and ratio in the generated `telemetry/profile-window.json`.
 
+The `strict_evidence` case uses `run_bundle_fixture_001` and its generated
+`overhead.json` as both sampler evidence and a `--train-fit-ref` input.
+Both commands reject duplicate keys at any depth (including escaped spellings),
+`NaN`, infinities, and exponents such as `1e999` that overflow a float.
+They name the offending file and publish no output. Correct the evidence
+before retrying assembly. Finite zero readings remain valid.
+
 ## Mapping later (Theseus / Thalamic)
 
 Field names here can be copied or aliased into a Machine Physiology /

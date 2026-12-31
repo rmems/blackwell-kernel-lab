@@ -36,9 +36,14 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 import summarize_f0_efficiency as f0eff
 from f0_clock import ClockError, check_clock_skew_record
-from f0_efficiency_numbers import SummaryError, coalesced_headroom_values, sorted_samples
+from f0_efficiency_numbers import (
+    SummaryError,
+    coalesced_headroom_values,
+    sorted_samples,
+)
 from f0_efficiency_report import write_report
 from f0_gpu_sample import interval_ns
+from f0_json import decode_object
 from f0_sampler_support import make_overhead
 from host_cli import STDERR_DEVNULL, CalledProcessError, capture_git
 from nvml_schema import bind_samples
@@ -90,10 +95,10 @@ def canonical_json(obj: Any) -> str:
 
 
 def load_object(path: Path) -> dict[str, Any]:
-    obj = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(obj, dict):
-        raise BundleError(f"{path}: expected a JSON object")
-    return obj
+    try:
+        return decode_object(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise BundleError(f"{path}: {error}") from error
 
 
 def load_optional_object(path: Path) -> dict[str, Any] | None:
@@ -458,6 +463,13 @@ def assemble(sampler_dir: Path, agoge_run_dir: Path) -> int:
     markers = f0corr.load_jsonl(agoge_run_dir / AGOGE_INPUTS[MARKERS])
     samples = f0corr.load_jsonl(sampler_dir / "samples.jsonl")
     f0eff.resolve_run_id(markers, samples, None)
+    # Reject malformed evidence before installing immutable copies. load_inputs
+    # checks the recorded bytes again in case the source changed during copying.
+    for name in SAMPLER_INPUTS:
+        if name.endswith(".json"):
+            load_object(sampler_dir / name)
+    for name in (WINDOW, MANIFEST):
+        load_optional_object(agoge_run_dir / AGOGE_INPUTS[name])
     copy_agoge_inputs(agoge_run_dir, sampler_dir)
     digests = input_digests(sampler_dir)
     inputs = load_inputs(sampler_dir)

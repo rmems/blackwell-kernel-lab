@@ -29,6 +29,7 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 import f0_bundle
 import f0_gpu_sampler as sampler
+import summarize_f0_efficiency as f0eff
 from nvml_fakes import FakeNvmlBackend
 
 RUN_ID = "run_bundle_fixture_001"
@@ -494,43 +495,37 @@ def check_sampler_timing(tmp: Path) -> None:
             require(not passed and key in detail, f"expected a failed gate for {key}: {detail}")
 
 
-def check_nonfinite_sampler_budget(tmp: Path) -> None:
-    for key in ("overhead_budget_ratio", "overhead_budget_collect_ns", "overhead_ok"):
-        for value in (math.nan, math.inf, -math.inf):
-            root = tmp / f"{key}_{value}"
-            root.mkdir()
-            bundle_dir, run_dir = prepared(root)
-            path = bundle_dir / "overhead.json"
-            write_json(path, {**read_json(path), key: value})
-            code, output = assemble(bundle_dir, run_dir)
-            require(code == 1 and key in output, f"{key}={value}: {output}")
-            require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
-            code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
-            require(code == 1 and "reproduced; qualified=False" in output, f"{key}={value}: {output}")
-
-
-def check_nonfinite_sampler_statistics(tmp: Path) -> None:
-    for key, token, reported, expected in (
-        ("overhead_ratio", "NaN", "TOKEN", None),
-        ("overhead_ratio", "1e309", "TOKEN", None),
-        ("collect_duration_ns", "-1e309", {"median": "TOKEN", "max": 0}, {"median": None, "max": 0}),
+def check_strict_evidence(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    path = bundle_dir / "overhead.json"
+    original = path.read_bytes()
+    markers = run_dir / f0_bundle.AGOGE_INPUTS[f0_bundle.MARKERS]
+    argv = ["summarize_f0_efficiency.py", "--markers", str(markers),
+            "--samples", str(bundle_dir / "samples.jsonl"), "--train-fit-ref", str(path),
+            "--out", str(bundle_dir / "efficiency.json"), "--report", str(bundle_dir / "efficiency.md")]
+    for fragment, reason in (
+        ('{"status":"failed","status":"ok"}', "duplicate JSON key 'status'"),
+        (r'{"status":"failed","\u0073tatus":"ok"}', "duplicate JSON key 'status'"),
+        *((token, "non-finite JSON number") for token in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999")),
     ):
-        root = tmp / token
-        root.mkdir()
-        bundle_dir, run_dir = prepared(root)
-        path = bundle_dir / "overhead.json"
-        overhead = {**read_json(path), key: reported}
-        # Write the literal exponent: encoding a Python infinity would emit Infinity.
-        path.write_text(json.dumps(overhead).replace('"TOKEN"', token), encoding="utf-8")
-        digest = f0_bundle.sha256_file(path)
+        # An otherwise valid measurement with an extra nested field ignored by the gates.
+        path.write_text('{"extra":[' + fragment + '],' + original.decode("utf-8")[1:], encoding="utf-8")
+        before = {item: item.read_bytes() for item in bundle_dir.iterdir()}
         code, output = assemble(bundle_dir, run_dir)
-        require(code == 1 and key in output, f"{key}={token}: {output}")
-        record = read_json(bundle_dir / "bundle.json")
-        require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
-        require(record["inputs"]["overhead.json"] == digest, "retain the raw overhead digest")
-        require(record["sampler"][key] == expected, f"{key}: mark only the non-finite reading unavailable")
-        code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
-        require(code == 1 and "reproduced; qualified=False" in output, f"{key}={token}: {output}")
+        require(code == 1 and str(path) in output and reason in output, output)
+        errors = io.StringIO()
+        with contextlib.redirect_stderr(errors):
+            code = f0eff.main(argv)
+        output = errors.getvalue()
+        require(code == 1 and str(path) in output and reason in output, output)
+        require(set(bundle_dir.iterdir()) == set(before), f"partial output for {fragment}")
+        require(all(item.read_bytes() == data for item, data in before.items()), "input changed")
+    path.write_bytes(original)
+    manifest = run_dir / "manifest.json"
+    manifest.write_text('{"nested":{"status":0,"status":1}}', encoding="utf-8")
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and str(manifest) in output and "duplicate JSON key" in output, output)
+    require(not (bundle_dir / "agoge").exists(), "invalid manifest must not be installed")
 
 
 def check_sampler_summary_shape(tmp: Path) -> None:
@@ -663,11 +658,23 @@ def check_requires_markers(tmp: Path) -> None:
 
 
 def check_compact_jsonl_still_loads(tmp: Path) -> None:
-    from f0_efficiency_compare import load_profile_rows
+    from f0_efficiency_compare import load_optional_json, load_profile_rows
+
+    zero = tmp / "zero.json"
+    zero.write_text('{"samples":[{"count":0},{"count":0.0}]}', encoding="utf-8")
+    require(load_optional_json(zero) == {"samples": [{"count": 0}, {"count": 0.0}]}, "preserve zeros")
 
     path = tmp / "two.jsonl"
     write_jsonl(path, [{"profile_window_ref": "a"}, {"profile_window_ref": "b"}])
     require(len(load_profile_rows(path)) == 2, "multi-row compact JSONL")
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(r'{"nested":{"status":1,"\u0073tatus":0}}' + "\n")
+    try:
+        load_profile_rows(path)
+    except f0corr.SchemaError as error:
+        require(f"{path}:3:" in str(error) and "duplicate JSON key" in str(error), str(error))
+    else:
+        raise AssertionError("JSONL fallback accepted duplicate keys")
     write_json(tmp / "one.json", profile_window({"timestamp_utc": "2026-09-14T18:00:00Z", "monotonic_ns": 0}))
     require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
 
@@ -685,8 +692,7 @@ CASES = (
     ("profiler_overhead_ratio", in_tmp(check_profiler_overhead_ratio)),
     ("sampler_overhead", in_tmp(check_sampler_overhead)),
     ("sampler_timing", in_tmp(check_sampler_timing)),
-    ("nonfinite_sampler_budget", in_tmp(check_nonfinite_sampler_budget)),
-    ("nonfinite_sampler_statistics", in_tmp(check_nonfinite_sampler_statistics)),
+    ("strict_evidence", in_tmp(check_strict_evidence)),
     ("sampler_summary_shape", in_tmp(check_sampler_summary_shape)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
