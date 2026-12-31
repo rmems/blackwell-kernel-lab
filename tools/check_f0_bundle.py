@@ -14,6 +14,8 @@ import contextlib
 import io
 import json
 import math
+import os
+import stat
 import sys
 import tempfile
 from collections.abc import Callable
@@ -528,29 +530,39 @@ def require_summary_rejection(argv: list[str], path: Path, reason: str) -> None:
     require(code == 1 and str(path) in output and reason in output, output)
 
 
+def require_private_input(path: Path) -> None:
+    if os.name == "posix":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        require(mode == 0o600, f"{path}: expected private mode 0600, got {mode:#o}")
+
+
 def check_source_change_during_copy(tmp: Path) -> None:
     bundle_dir, run_dir = prepared(tmp)
     before = set(bundle_dir.iterdir())
     manifest = run_dir / "manifest.json"
     original = manifest.read_bytes()
-    copyfile = f0_bundle.shutil.copyfile
+    copy_input = f0_bundle.copy_private_input
 
     def change_then_copy(source: Path, staged: Path) -> None:
         if source == manifest:
             source.write_text('{"nested":{"status":0,"status":1}}', encoding="utf-8")
-        copyfile(source, staged)
+        copy_input(source, staged)
+        require_private_input(staged)
         # The source is valid again by the time the staged bytes are checked.
         if source == manifest:
             source.write_bytes(original)
 
-    with patch.object(f0_bundle.shutil, "copyfile", change_then_copy):
+    with patch.object(f0_bundle, "copy_private_input", change_then_copy):
         code, output = assemble(bundle_dir, run_dir)
     require(code == 1 and "duplicate JSON key" in output, output)
     require(set(bundle_dir.iterdir()) == before, "invalid staged manifest left partial evidence")
     require(str(manifest) in output, output)
     code, output = assemble(bundle_dir, run_dir)
     require(code == 0, f"corrected source must qualify on retry: {output}")
-    require((bundle_dir / f0_bundle.MANIFEST).read_bytes() == original, "wrong manifest installed")
+    for name, relative in f0_bundle.AGOGE_INPUTS.items():
+        installed = bundle_dir / name
+        require_private_input(installed)
+        require(installed.read_bytes() == (run_dir / relative).read_bytes(), f"wrong bytes for {name}")
 
 
 def check_sampler_summary_shape(tmp: Path) -> None:
@@ -705,7 +717,7 @@ def check_compact_jsonl_still_loads(tmp: Path) -> None:
         except f0corr.SchemaError as error:
             require(f"{path}:{line}:" in str(error) and reason in str(error), str(error))
         else:
-            raise AssertionError(f"JSONL accepted invalid row {line}")
+            raise CheckError(f"JSONL accepted invalid row {line}")
     write_json(tmp / "one.json", profile_window({"timestamp_utc": "2026-09-14T18:00:00Z", "monotonic_ns": 0}))
     require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
 

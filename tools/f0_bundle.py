@@ -352,6 +352,15 @@ def input_digests(bundle_dir: Path) -> dict[str, str]:
     return {name: sha256_file(bundle_dir / name) for name in names if (bundle_dir / name).is_file()}
 
 
+def copy_private_input(source: Path, staged: Path) -> None:
+    # Hard-link installation preserves the inode's mode. Restrict access at
+    # creation, before writing even the first byte of the Agoge input.
+    with source.open("rb") as reader, open(
+        staged, "xb", opener=lambda path, flags: os.open(path, flags, 0o600)
+    ) as writer:
+        shutil.copyfileobj(reader, writer)
+
+
 def stage_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path, staging: Path) -> None:
     for name, relative in AGOGE_INPUTS.items():
         source = agoge_run_dir / relative
@@ -363,7 +372,7 @@ def stage_agoge_inputs(agoge_run_dir: Path, bundle_dir: Path, staging: Path) -> 
                 raise BundleError(f"{agoge_run_dir}: no {relative}")
             continue
         staged = staging / name
-        shutil.copyfile(source, staged)
+        copy_private_input(source, staged)
         if target.is_file() and sha256_file(target) != sha256_file(staged):
             raise BundleError(f"{target} already holds different bytes; recorded inputs are immutable")
 
