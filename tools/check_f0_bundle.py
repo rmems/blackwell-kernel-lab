@@ -14,6 +14,8 @@ import contextlib
 import io
 import json
 import math
+import os
+import stat
 import sys
 import tempfile
 from collections.abc import Callable
@@ -21,6 +23,7 @@ from dataclasses import replace
 from datetime import timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 _TOOLS_DIR = Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
@@ -29,6 +32,7 @@ if str(_TOOLS_DIR) not in sys.path:
 import check_f0_correlation as f0corr
 import f0_bundle
 import f0_gpu_sampler as sampler
+import summarize_f0_efficiency as f0eff
 from nvml_fakes import FakeNvmlBackend
 
 RUN_ID = "run_bundle_fixture_001"
@@ -494,43 +498,71 @@ def check_sampler_timing(tmp: Path) -> None:
             require(not passed and key in detail, f"expected a failed gate for {key}: {detail}")
 
 
-def check_nonfinite_sampler_budget(tmp: Path) -> None:
-    for key in ("overhead_budget_ratio", "overhead_budget_collect_ns", "overhead_ok"):
-        for value in (math.nan, math.inf, -math.inf):
-            root = tmp / f"{key}_{value}"
-            root.mkdir()
-            bundle_dir, run_dir = prepared(root)
-            path = bundle_dir / "overhead.json"
-            write_json(path, {**read_json(path), key: value})
-            code, output = assemble(bundle_dir, run_dir)
-            require(code == 1 and key in output, f"{key}={value}: {output}")
-            require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
-            code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
-            require(code == 1 and "reproduced; qualified=False" in output, f"{key}={value}: {output}")
-
-
-def check_nonfinite_sampler_statistics(tmp: Path) -> None:
-    for key, token, reported, expected in (
-        ("overhead_ratio", "NaN", "TOKEN", None),
-        ("overhead_ratio", "1e309", "TOKEN", None),
-        ("collect_duration_ns", "-1e309", {"median": "TOKEN", "max": 0}, {"median": None, "max": 0}),
+def check_strict_evidence(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    path = bundle_dir / "overhead.json"
+    original = path.read_bytes()
+    markers = run_dir / f0_bundle.AGOGE_INPUTS[f0_bundle.MARKERS]
+    argv = ["summarize_f0_efficiency.py", "--markers", str(markers),
+            "--samples", str(bundle_dir / "samples.jsonl"), "--train-fit-ref", str(path),
+            "--out", str(bundle_dir / "efficiency.json"), "--report", str(bundle_dir / "efficiency.md")]
+    for fragment, reason in (
+        ('{"status":"failed","status":"ok"}', "duplicate JSON key 'status'"),
+        (r'{"status":"failed","\u0073tatus":"ok"}', "duplicate JSON key 'status'"),
+        *((token, "non-finite JSON number") for token in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999")),
     ):
-        root = tmp / token
-        root.mkdir()
-        bundle_dir, run_dir = prepared(root)
-        path = bundle_dir / "overhead.json"
-        overhead = {**read_json(path), key: reported}
-        # Write the literal exponent: encoding a Python infinity would emit Infinity.
-        path.write_text(json.dumps(overhead).replace('"TOKEN"', token), encoding="utf-8")
-        digest = f0_bundle.sha256_file(path)
+        # An otherwise valid measurement with an extra nested field ignored by the gates.
+        path.write_text('{"extra":[' + fragment + '],' + original.decode("utf-8")[1:], encoding="utf-8")
+        before = {item: item.read_bytes() for item in bundle_dir.iterdir()}
         code, output = assemble(bundle_dir, run_dir)
-        require(code == 1 and key in output, f"{key}={token}: {output}")
-        record = read_json(bundle_dir / "bundle.json")
-        require(failed_gates(bundle_dir) == {"sampler_overhead"}, f"{key} must fail only the sampler gate")
-        require(record["inputs"]["overhead.json"] == digest, "retain the raw overhead digest")
-        require(record["sampler"][key] == expected, f"{key}: mark only the non-finite reading unavailable")
-        code, output = run_tool("verify", "--bundle-dir", str(bundle_dir))
-        require(code == 1 and "reproduced; qualified=False" in output, f"{key}={token}: {output}")
+        require(code == 1 and str(path) in output and reason in output, output)
+        require_summary_rejection(argv, path, reason)
+        require(set(bundle_dir.iterdir()) == set(before), f"partial output for {fragment}")
+        require(all(item.read_bytes() == data for item, data in before.items()), "input changed")
+    path.write_bytes(original)
+
+
+def require_summary_rejection(argv: list[str], path: Path, reason: str) -> None:
+    errors = io.StringIO()
+    with contextlib.redirect_stderr(errors):
+        code = f0eff.main(argv)
+    output = errors.getvalue()
+    require(code == 1 and str(path) in output and reason in output, output)
+
+
+def require_private_input(path: Path) -> None:
+    if os.name == "posix":
+        mode = stat.S_IMODE(path.stat().st_mode)
+        require(mode == 0o600, f"{path}: expected private mode 0600, got {mode:#o}")
+
+
+def check_source_change_during_copy(tmp: Path) -> None:
+    bundle_dir, run_dir = prepared(tmp)
+    before = set(bundle_dir.iterdir())
+    manifest = run_dir / "manifest.json"
+    original = manifest.read_bytes()
+    copy_input = f0_bundle.copy_private_input
+
+    def change_then_copy(source: Path, staged: Path) -> None:
+        if source == manifest:
+            source.write_text('{"nested":{"status":0,"status":1}}', encoding="utf-8")
+        copy_input(source, staged)
+        require_private_input(staged)
+        # The source is valid again by the time the staged bytes are checked.
+        if source == manifest:
+            source.write_bytes(original)
+
+    with patch.object(f0_bundle, "copy_private_input", change_then_copy):
+        code, output = assemble(bundle_dir, run_dir)
+    require(code == 1 and "duplicate JSON key" in output, output)
+    require(set(bundle_dir.iterdir()) == before, "invalid staged manifest left partial evidence")
+    require(str(manifest) in output, output)
+    code, output = assemble(bundle_dir, run_dir)
+    require(code == 0, f"corrected source must qualify on retry: {output}")
+    for name, relative in f0_bundle.AGOGE_INPUTS.items():
+        installed = bundle_dir / name
+        require_private_input(installed)
+        require(installed.read_bytes() == (run_dir / relative).read_bytes(), f"wrong bytes for {name}")
 
 
 def check_sampler_summary_shape(tmp: Path) -> None:
@@ -663,13 +695,79 @@ def check_requires_markers(tmp: Path) -> None:
 
 
 def check_compact_jsonl_still_loads(tmp: Path) -> None:
-    from f0_efficiency_compare import load_profile_rows
+    from f0_efficiency_compare import load_optional_json, load_profile_rows
+
+    zero = tmp / "zero.json"
+    zero.write_text('{"samples":[{"count":0},{"count":0.0}]}', encoding="utf-8")
+    require(load_optional_json(zero) == {"samples": [{"count": 0}, {"count": 0.0}]}, "preserve zeros")
 
     path = tmp / "two.jsonl"
     write_jsonl(path, [{"profile_window_ref": "a"}, {"profile_window_ref": "b"}])
     require(len(load_profile_rows(path)) == 2, "multi-row compact JSONL")
+    valid = path.read_text(encoding="utf-8")
+    duplicate = r'{"nested":{"status":1,"\u0073tatus":0}}' + "\n"
+    for text, line, reason in (
+        (duplicate + valid, 1, "duplicate JSON key"),
+        ('{"v":1e999}\n' + valid, 1, "non-finite JSON number"),
+        (valid + duplicate, 3, "duplicate JSON key"),
+    ):
+        path.write_text(text, encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0corr.SchemaError as error:
+            require(f"{path}:{line}:" in str(error) and reason in str(error), str(error))
+        else:
+            raise CheckError(f"JSONL accepted invalid row {line}")
     write_json(tmp / "one.json", profile_window({"timestamp_utc": "2026-09-14T18:00:00Z", "monotonic_ns": 0}))
     require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
+
+
+def check_profile_diagnostics(tmp: Path) -> None:
+    from f0_efficiency_compare import load_profile_rows
+
+    first = '{"status":0,"status":1}'
+    for name in ("profile-windows", "windows.json", "windows.jsonl"):
+        path = tmp / name
+        path.write_text("\n" + first + "\n{}\n", encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0corr.SchemaError as error:
+            require(f"{path}:2: duplicate JSON key" in str(error), str(error))
+        else:
+            raise CheckError(f"{name}: accepted duplicate first row")
+
+        path.write_text('{\n  "status":0,\n  "status":1\n}', encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0eff.SummaryError as error:
+            require(f"{path}: duplicate JSON key" in str(error), str(error))
+        else:
+            raise CheckError(f"{name}: accepted duplicate indented keys")
+
+
+def check_profile_error_boundaries(tmp: Path) -> None:
+    from f0_efficiency_compare import load_profile_rows
+
+    path = tmp / "profile-windows"
+    out = tmp / "summary.json"
+    fixtures = _TOOLS_DIR.parent / "fixtures" / "f0-correlation"
+    argv = [
+        "summarize_f0_efficiency.py",
+        "--markers", str(fixtures / "agoge-markers.jsonl"),
+        "--samples", str(fixtures / "bkl-gpu-samples.jsonl"),
+        "--profile-windows", str(path),
+        "--out", str(out),
+    ]
+    deep = "[" * 1500 + "0" + "]" * 1500
+    path.write_text('{"v":NaN,"tail":' + deep + '}', encoding="utf-8")
+    require_summary_rejection(argv, path, "non-finite JSON number")
+
+    note = "before\u2028after"
+    path.write_text('{"note":"' + note + '","status":0,"status":1}\n{}\n', encoding="utf-8")
+    require_summary_rejection(argv, path, ":1: duplicate JSON key")
+    require(not out.exists(), "invalid profiles published a summary")
+    path.write_text('{"note":"' + note + '"}\n{}\n', encoding="utf-8")
+    require(load_profile_rows(path) == [{"note": note}, {}], "quoted separator split a JSONL record")
 
 
 def check_floor_constant() -> None:
@@ -685,8 +783,8 @@ CASES = (
     ("profiler_overhead_ratio", in_tmp(check_profiler_overhead_ratio)),
     ("sampler_overhead", in_tmp(check_sampler_overhead)),
     ("sampler_timing", in_tmp(check_sampler_timing)),
-    ("nonfinite_sampler_budget", in_tmp(check_nonfinite_sampler_budget)),
-    ("nonfinite_sampler_statistics", in_tmp(check_nonfinite_sampler_statistics)),
+    ("strict_evidence", in_tmp(check_strict_evidence)),
+    ("source_change_during_copy", in_tmp(check_source_change_during_copy)),
     ("sampler_summary_shape", in_tmp(check_sampler_summary_shape)),
     ("not_qualified", in_tmp(check_not_qualified)),
     ("verify_reproduces", in_tmp(check_verify_reproduces)),
@@ -696,6 +794,8 @@ CASES = (
     ("recorded_inputs_are_immutable", in_tmp(check_recorded_inputs_are_immutable)),
     ("requires_markers", in_tmp(check_requires_markers)),
     ("compact_jsonl_still_loads", in_tmp(check_compact_jsonl_still_loads)),
+    ("profile_diagnostics", in_tmp(check_profile_diagnostics)),
+    ("profile_error_boundaries", in_tmp(check_profile_error_boundaries)),
     ("floor_constant", check_floor_constant),
 )
 
@@ -706,7 +806,9 @@ def main(argv: list[str]) -> int:
     for name, fn in CASES:
         try:
             fn()
-        except (CheckError, f0corr.SchemaError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        except (
+            CheckError, f0corr.SchemaError, f0eff.SummaryError, OSError, KeyError, TypeError, ValueError, AttributeError
+        ) as error:
             print(f"FAIL {name}: {error}", file=sys.stderr)
             failed += 1
             continue

@@ -15,12 +15,11 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import math
 import sys
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
-import math
 
 import f0_clock
 from f0_measurements import (
@@ -47,23 +46,53 @@ from f0_measurements import (
 FIXTURE_IDLE_MONOTONIC_NS = 1_500_000_000
 
 
-def _reject_nonfinite_json(token: str) -> None:
-    raise SchemaError(f"non-finite JSON number {token!r} is not allowed")
+class EvidenceError(ValueError):
+    """Syntactically decodable JSON that cannot serve as F0 evidence."""
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise EvidenceError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _finite_number(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise EvidenceError(f"non-finite JSON number {token!r} is not allowed")
+    return value
+
+
+def decode_object(text: str) -> dict[str, Any]:
+    try:
+        obj = json.loads(
+            text, object_pairs_hook=_unique_object, parse_constant=_finite_number, parse_float=_finite_number
+        )
+    except RecursionError as error:
+        raise EvidenceError("JSON nesting exceeds decoder limit") from error
+    if not isinstance(obj, dict):
+        raise EvidenceError("expected a JSON object")
+    return obj
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:
+    return parse_jsonl(path, path.read_text(encoding="utf-8"))
+
+
+def parse_jsonl(path: Path, text: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    text = path.read_text()
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    # read_text normalizes newlines. Unicode separators inside strings are data.
+    for line_no, line in enumerate(text.split("\n"), start=1):
         stripped = line.strip()
         if not stripped:
             continue
         try:
-            obj = json.loads(stripped, parse_constant=_reject_nonfinite_json)
-        except json.JSONDecodeError as error:
+            rows.append(decode_object(stripped))
+        except ValueError as error:
             raise SchemaError(f"{path}:{line_no}: {error}") from error
-        require(isinstance(obj, dict), f"{path}:{line_no}: expected object")
-        rows.append(obj)
     require(rows, f"{path}: no records")
     return rows
 
@@ -401,8 +430,10 @@ def check_derived_skew(rec: dict[str, Any], derived: dict[str, Any]) -> None:
 
 
 def check_clock_skew_fixture(path: Path, derived: dict[str, Any]) -> None:
-    rec = json.loads(path.read_text())
-    require(isinstance(rec, dict), f"{path}: expected object")
+    try:
+        rec = decode_object(path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise SchemaError(f"{path}: {error}") from error
     f0_clock.check_clock_skew_record(rec)
     recomputed = f0_clock.calibrate(
         rec["observations"],
