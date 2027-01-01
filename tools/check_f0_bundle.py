@@ -722,6 +722,29 @@ def check_compact_jsonl_still_loads(tmp: Path) -> None:
     require(len(load_profile_rows(tmp / "one.json")) == 1, "indented Agoge object")
 
 
+def check_profile_diagnostics(tmp: Path) -> None:
+    from f0_efficiency_compare import load_profile_rows
+
+    first = '{"status":0,"status":1}'
+    for name in ("profile-windows", "windows.json", "windows.jsonl"):
+        path = tmp / name
+        path.write_text("\n" + first + "\n{}\n", encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0corr.SchemaError as error:
+            require(f"{path}:2: duplicate JSON key" in str(error), str(error))
+        else:
+            raise CheckError(f"{name}: accepted duplicate first row")
+
+        path.write_text('{\n  "status":0,\n  "status":1\n}', encoding="utf-8")
+        try:
+            load_profile_rows(path)
+        except f0eff.SummaryError as error:
+            require(f"{path}: duplicate JSON key" in str(error), str(error))
+        else:
+            raise CheckError(f"{name}: accepted duplicate indented keys")
+
+
 def check_floor_constant() -> None:
     require(sampler.HEADROOM_FLOOR_MIB == FLOOR, "host floor is 2048 MiB")
 
@@ -746,6 +769,7 @@ CASES = (
     ("recorded_inputs_are_immutable", in_tmp(check_recorded_inputs_are_immutable)),
     ("requires_markers", in_tmp(check_requires_markers)),
     ("compact_jsonl_still_loads", in_tmp(check_compact_jsonl_still_loads)),
+    ("profile_diagnostics", in_tmp(check_profile_diagnostics)),
     ("floor_constant", check_floor_constant),
 )
 
@@ -756,7 +780,9 @@ def main(argv: list[str]) -> int:
     for name, fn in CASES:
         try:
             fn()
-        except (CheckError, f0corr.SchemaError, OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        except (
+            CheckError, f0corr.SchemaError, f0eff.SummaryError, OSError, KeyError, TypeError, ValueError, AttributeError
+        ) as error:
             print(f"FAIL {name}: {error}", file=sys.stderr)
             failed += 1
             continue

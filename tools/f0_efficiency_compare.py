@@ -29,6 +29,19 @@ from f0_efficiency_numbers import (
 )
 
 
+def _first_line_is_object(text: str) -> bool:
+    """Choose a diagnostic for already rejected input without consuming its values."""
+    first = text.lstrip().partition("\n")[0]
+    if not first.startswith("{"):
+        return False
+    try:
+        # Preserve repeated keys while checking only the record boundary.
+        json.loads(first, object_pairs_hook=list)
+    except ValueError:
+        return False
+    return True
+
+
 def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
     """Compact #54 JSONL, or the single indented object Agoge writes."""
     if path is None:
@@ -43,7 +56,7 @@ def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
         return f0corr.parse_jsonl(path, text)
     except ValueError as error:
         # A strict hook can reject row one before the decoder sees row two.
-        if isinstance(error, f0corr.EvidenceError) and path.suffix.lower() == ".jsonl":
+        if isinstance(error, f0corr.EvidenceError) and _first_line_is_object(text):
             return f0corr.parse_jsonl(path, text)
         raise SummaryError(f"{path}: {error}") from error
 
