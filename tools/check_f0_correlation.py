@@ -22,7 +22,6 @@ from pathlib import Path
 from typing import Any
 
 import f0_clock
-from f0_json import decode_object
 from f0_measurements import (
     MARKER,
     PERCENT_FIELDS,
@@ -45,6 +44,35 @@ from f0_measurements import (
 )
 
 FIXTURE_IDLE_MONOTONIC_NS = 1_500_000_000
+
+
+class EvidenceError(ValueError):
+    """Syntactically decodable JSON that cannot serve as F0 evidence."""
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise EvidenceError(f"duplicate JSON key {key!r}")
+        obj[key] = value
+    return obj
+
+
+def _finite_number(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        raise EvidenceError(f"non-finite JSON number {token!r} is not allowed")
+    return value
+
+
+def decode_object(text: str) -> dict[str, Any]:
+    obj = json.loads(
+        text, object_pairs_hook=_unique_object, parse_constant=_finite_number, parse_float=_finite_number
+    )
+    if not isinstance(obj, dict):
+        raise EvidenceError("expected a JSON object")
+    return obj
 
 
 def load_jsonl(path: Path) -> list[dict[str, Any]]:

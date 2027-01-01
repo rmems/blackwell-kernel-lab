@@ -27,7 +27,6 @@ from f0_efficiency_numbers import (
     sorted_samples,
     unique_run_ids,
 )
-from f0_json import EvidenceError, decode_object
 
 
 def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
@@ -39,12 +38,12 @@ def load_profile_rows(path: Path | None) -> list[dict[str, Any]]:
     except UnicodeError as error:
         raise SummaryError(f"{path}: {error}") from error
     try:
-        return [decode_object(text)]
+        return [f0corr.decode_object(text)]
     except json.JSONDecodeError:
         return f0corr.parse_jsonl(path, text)
     except ValueError as error:
         # A strict hook can reject row one before the decoder sees row two.
-        if isinstance(error, EvidenceError) and path.suffix.lower() == ".jsonl":
+        if isinstance(error, f0corr.EvidenceError) and path.suffix.lower() == ".jsonl":
             return f0corr.parse_jsonl(path, text)
         raise SummaryError(f"{path}: {error}") from error
 
@@ -53,7 +52,7 @@ def load_optional_json(path: Path | None) -> dict[str, Any] | None:
     if path is None:
         return None
     try:
-        return decode_object(path.read_text(encoding="utf-8"))
+        return f0corr.decode_object(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise SummaryError(f"{path}: {error}") from error
 

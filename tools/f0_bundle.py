@@ -43,7 +43,6 @@ from f0_efficiency_numbers import (
 )
 from f0_efficiency_report import write_report
 from f0_gpu_sample import interval_ns
-from f0_json import decode_object
 from f0_sampler_support import make_overhead
 from host_cli import STDERR_DEVNULL, CalledProcessError, capture_git
 from nvml_schema import bind_samples
@@ -96,7 +95,7 @@ def canonical_json(obj: Any) -> str:
 
 def load_object(path: Path) -> dict[str, Any]:
     try:
-        return decode_object(path.read_text(encoding="utf-8"))
+        return f0corr.decode_object(path.read_text(encoding="utf-8"))
     except ValueError as error:
         raise BundleError(f"{path}: {error}") from error
 
