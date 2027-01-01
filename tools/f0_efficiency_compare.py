@@ -37,7 +37,7 @@ def _first_line_is_object(text: str) -> bool:
     try:
         # Preserve repeated keys while checking only the record boundary.
         json.loads(first, object_pairs_hook=list)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     return True
 

@@ -745,6 +745,31 @@ def check_profile_diagnostics(tmp: Path) -> None:
             raise CheckError(f"{name}: accepted duplicate indented keys")
 
 
+def check_profile_error_boundaries(tmp: Path) -> None:
+    from f0_efficiency_compare import load_profile_rows
+
+    path = tmp / "profile-windows"
+    out = tmp / "summary.json"
+    fixtures = _TOOLS_DIR.parent / "fixtures" / "f0-correlation"
+    argv = [
+        "summarize_f0_efficiency.py",
+        "--markers", str(fixtures / "agoge-markers.jsonl"),
+        "--samples", str(fixtures / "bkl-gpu-samples.jsonl"),
+        "--profile-windows", str(path),
+        "--out", str(out),
+    ]
+    deep = "[" * 1500 + "0" + "]" * 1500
+    path.write_text('{"v":NaN,"tail":' + deep + '}', encoding="utf-8")
+    require_summary_rejection(argv, path, "non-finite JSON number")
+
+    note = "before\u2028after"
+    path.write_text('{"note":"' + note + '","status":0,"status":1}\n{}\n', encoding="utf-8")
+    require_summary_rejection(argv, path, ":1: duplicate JSON key")
+    require(not out.exists(), "invalid profiles published a summary")
+    path.write_text('{"note":"' + note + '"}\n{}\n', encoding="utf-8")
+    require(load_profile_rows(path) == [{"note": note}, {}], "quoted separator split a JSONL record")
+
+
 def check_floor_constant() -> None:
     require(sampler.HEADROOM_FLOOR_MIB == FLOOR, "host floor is 2048 MiB")
 
@@ -770,6 +795,7 @@ CASES = (
     ("requires_markers", in_tmp(check_requires_markers)),
     ("compact_jsonl_still_loads", in_tmp(check_compact_jsonl_still_loads)),
     ("profile_diagnostics", in_tmp(check_profile_diagnostics)),
+    ("profile_error_boundaries", in_tmp(check_profile_error_boundaries)),
     ("floor_constant", check_floor_constant),
 )
 

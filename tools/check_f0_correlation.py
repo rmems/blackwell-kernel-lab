@@ -67,9 +67,12 @@ def _finite_number(token: str) -> float:
 
 
 def decode_object(text: str) -> dict[str, Any]:
-    obj = json.loads(
-        text, object_pairs_hook=_unique_object, parse_constant=_finite_number, parse_float=_finite_number
-    )
+    try:
+        obj = json.loads(
+            text, object_pairs_hook=_unique_object, parse_constant=_finite_number, parse_float=_finite_number
+        )
+    except RecursionError as error:
+        raise EvidenceError("JSON nesting exceeds decoder limit") from error
     if not isinstance(obj, dict):
         raise EvidenceError("expected a JSON object")
     return obj
@@ -81,7 +84,8 @@ def load_jsonl(path: Path) -> list[dict[str, Any]]:
 
 def parse_jsonl(path: Path, text: str) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
-    for line_no, line in enumerate(text.splitlines(), start=1):
+    # read_text normalizes newlines. Unicode separators inside strings are data.
+    for line_no, line in enumerate(text.split("\n"), start=1):
         stripped = line.strip()
         if not stripped:
             continue
